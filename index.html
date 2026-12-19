@@ -164,6 +164,8 @@ const ITEMS = [
 ];
 const PACKS = [ {coins:50,price:5},{coins:120,price:10},{coins:300,price:20},{coins:700,price:40} ];
 
+(function(){ try{ const r=new URLSearchParams(location.search).get("ref"); if(r && /^[a-zA-Z0-9_]{3,20}$/.test(r)) localStorage.setItem("ref", r.toLowerCase()); }catch(e){} })();
+function getRef(){ try{ return localStorage.getItem("ref")||""; }catch(e){ return ""; } }
 function waNum(t){ let d=String(t||"").replace(/\D/g,""); if(d.startsWith("0")) d="58"+d.slice(1); return d; }
 const LIVE_AT = 10, RESET_TO = 10, NEXT_START = 600;
 const color = (n)=>{ let h=0; for(const c of n) h=(h*31+c.charCodeAt(0))%360; return `hsl(${h} 60% 55%)`; };
@@ -391,7 +393,7 @@ function DetailSheet({ a, onBid, onClose }){
 }
 
 function AuthModal({ db, setDb, onClose, onLogin }){
-  const [tab,setTab]=useState("login");
+  const [tab,setTab]=useState(getRef()?"register":"login");
   const [u,setU]=useState(""); const [p,setP]=useState(""); const [err,setErr]=useState("");
   const submit=async()=>{
     const user=u.trim().toLowerCase();
@@ -408,6 +410,7 @@ function AuthModal({ db, setDb, onClose, onLogin }){
       : await sb.auth.signInWithPassword({email,password:p});
     if(res.error){ setErr(tab==="register"?(/registered/i.test(res.error.message)?"Ese usuario ya existe.":res.error.message):"Usuario o contraseña incorrectos."); return; }
     if(!res.data.session){ setErr("Falta desactivar 'Confirm email' en Supabase (Authentication > Providers > Email)."); return; }
+    if(tab==="register"){ const rf=getRef(); if(rf){ try{ await sb.rpc("register_referral",{p_ref:rf}); }catch(e){} try{ localStorage.removeItem("ref"); }catch(e){} } }
     const nm=await REFRESH(); onLogin(nm||user);
   };
   return (
@@ -420,6 +423,7 @@ function AuthModal({ db, setDb, onClose, onLogin }){
           <button className={"tab"+(tab==="register"?" on":"")} onClick={()=>{setTab("register");setErr("");}}>Registrarse</button>
         </div>
         {err && <div className="err">{err}</div>}
+        {tab==="register" && getRef() && <div style={{fontSize:13,color:"#6b21a8",background:"#f3e8ff",border:"1.5px solid #a855f7",borderRadius:10,padding:"8px 12px",marginBottom:12}}>🎁 Te invitó <b>@{getRef()}</b>. ¡Crea tu cuenta y empieza a jugar!</div>}
         <input className="field" placeholder="Usuario" value={u} onChange={e=>setU(e.target.value)} />
         <input className="field" type="password" placeholder="Contraseña" value={p} onChange={e=>setP(e.target.value)} onKeyDown={e=>e.key==="Enter"&&submit()} />
         <button className="primary" onClick={submit}>{tab==="login"?"Entrar":"Crear cuenta"}</button>
@@ -469,6 +473,54 @@ function ShopModal({ db, setDb, user, onClose, setToast }){
   );
 }
 
+function ReferralBox({ user, setToast }){
+  const [info,setInfo]=useState(null);
+  useEffect(()=>{ sb.rpc("my_referrals").then(({data})=>{ if(data) setInfo(data); }); },[]);
+  const link = location.origin+"/?ref="+user;
+  const items = info?.items||[]; const paid = items.filter(x=>x.status==="paid");
+  const earned = paid.reduce((a,x)=>a+Number(x.reward||0),0);
+  const reward = info?.reward ?? 50;
+  const copy=async()=>{ try{ await navigator.clipboard.writeText(link); setToast({t:"Link copiado ✅",win:true}); }catch(e){ setToast({t:link,win:true}); } };
+  const wa="https://wa.me/?text="+encodeURIComponent("🎁 Únete a Penny Auction y gana premios: "+link);
+  return (
+    <div className="sect" style={{marginBottom:14,background:"#f3e8ff",border:"2px solid #a855f7"}}>
+      <b>👥 Invita y gana</b>
+      <div style={{fontSize:13,marginTop:6,color:"#4c1d95"}}>Gana <b>{reward} monedas</b> por cada amigo que se registre con tu link y haga su primera compra.</div>
+      <div style={{fontSize:12,background:"#fff",borderRadius:8,padding:"8px 10px",marginTop:10,wordBreak:"break-all",border:"1px solid #e9d5ff"}}>{link}</div>
+      <div style={{display:"flex",gap:8,marginTop:10}}>
+        <button className="mini" style={{flex:1,padding:"10px 0",background:"#7c3aed",color:"#fff"}} onClick={copy}>📋 Copiar link</button>
+        <a href={wa} target="_blank" rel="noreferrer" className="mini" style={{flex:1,padding:"10px 0",background:"#25d366",color:"#fff",textAlign:"center",textDecoration:"none",fontWeight:700,borderRadius:8}}>💬 WhatsApp</a>
+      </div>
+      <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginTop:12,color:"#6b21a8"}}>
+        <span>Invitados: <b>{items.length}</b></span><span>Premiados: <b>{paid.length}</b></span><span>Ganadas: <b>🎟️ {earned}</b></span>
+      </div>
+      {items.slice(0,10).map((x,i)=>(<div key={i} className="row" style={{fontSize:12,marginTop:6}}><span>@{x.name}</span><span>{x.status==="paid"?"✅ +"+x.reward:"⏳ pendiente"}</span></div>))}
+    </div>
+  );
+}
+
+function AdminReferrals(){
+  const [info,setInfo]=useState(null); const [rw,setRw]=useState(50); const [msg,setMsg]=useState("");
+  useEffect(()=>{ sb.rpc("admin_referrals").then(({data})=>{ if(data){ setInfo(data); setRw(data.reward); } }); },[]);
+  const save=async()=>{ setMsg("Guardando…"); const {error}=await sb.rpc("admin_set_referral_reward",{p_reward:Number(rw)}); setMsg(error?("Error: "+error.message):"✓ Guardado"); };
+  const items=info?.items||[];
+  return (
+    <div className="sect">
+      <b>👥 Referidos ({items.length})</b>
+      <div className="row" style={{marginTop:10,gap:8}}>
+        <span style={{fontSize:13}}>Monedas por referido</span>
+        <div style={{display:"flex",gap:6,alignItems:"center"}}>
+          <input type="number" value={rw} onChange={e=>{ setMsg(""); setRw(e.target.value); }} style={{width:80,padding:7,borderRadius:8,border:"1.5px solid #dcdce6"}} />
+          <button className="mini" style={{background:"#7c3aed",color:"#fff"}} onClick={save}>Guardar</button>
+        </div>
+      </div>
+      {msg && <div style={{marginTop:6,fontSize:12,color:msg.startsWith("✓")?"#15803d":"#888"}}>{msg}</div>}
+      <div style={{fontSize:11,color:"#888",marginTop:6}}>El premio se paga cuando el referido tiene su primera compra aprobada.</div>
+      {items.slice(0,40).map((x,i)=>(<div key={i} className="row" style={{fontSize:12,marginTop:8}}><span>@{x.referrer} → @{x.referred}</span><span>{x.status==="paid"?"✅ +"+x.reward:"⏳ pendiente"}</span></div>))}
+    </div>
+  );
+}
+
 function PrizeRow({ pr, setToast }){
   const [n,setN]=useState(pr.contact?.nombre||""); const [t,setT]=useState(pr.contact?.telefono||"");
   const [edit,setEdit]=useState(!pr.contact); const [busy,setBusy]=useState(false);
@@ -508,6 +560,7 @@ function PrizesModal({ me, user, coins, onClose, onLogout, setToast }){
       <div className="pad">
         <div className="row" style={{marginBottom:14}}><div className="h2" style={{margin:0}}>👤 {user}</div><button className="close-x" onClick={onClose}>×</button></div>
         <div className="sect"><div className="row"><span>Monedas activas</span><b style={{fontSize:18}}>🎟️ {coins}</b></div></div>
+        <ReferralBox user={user} setToast={setToast} />
         <div className="h2" style={{fontSize:16}}>🏆 Mis premios</div>
         {me.prizes.length===0 ? <div style={{fontSize:13,color:"#888"}}>Aún no has ganado ningún premio.</div>
           : me.prizes.slice().reverse().map(pr=><PrizeRow key={pr.id} pr={pr} setToast={setToast} />)}
@@ -577,6 +630,8 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
                   </div>))}
             </div>
           ); })()}
+
+        <AdminReferrals />
 
         <div className="sect">
           <b>👥 Usuarios y saldo</b>

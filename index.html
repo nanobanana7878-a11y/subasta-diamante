@@ -197,6 +197,7 @@ function App(){
   useEffect(()=>{ refresh().then(u=>{ if(u) setSession(u); }); },[]);
   useEffect(()=>{ if(!session) return; const t=setInterval(refresh,20000); return ()=>clearInterval(t); },[session]);
   useEffect(()=>{ sb.from("app_settings").select("*").eq("key","bots").then(({data})=>{ if(data&&data[0]) setDb(prev=>({...prev,config:{...prev.config,...data[0].value}})); }); },[]);
+  useEffect(()=>{ sb.from("app_settings").select("*").eq("key","pago_movil").then(({data})=>{ if(data&&data[0]) setDb(prev=>({...prev,pago:data[0].value})); }); },[]);
   const cfgRef=useRef(db.config); cfgRef.current=db.config;
   const sessRef=useRef(session); sessRef.current=session;
   const dbRef=useRef(db); dbRef.current=db;
@@ -324,6 +325,16 @@ function App(){
         ))}
       </div>
 
+      {db.pago?.whatsapp && (
+        <div style={{position:"fixed",bottom:84,left:0,right:0,maxWidth:520,margin:"0 auto",display:"flex",justifyContent:"flex-end",padding:"0 14px",pointerEvents:"none",zIndex:15}}>
+          <a href={"https://wa.me/"+waNum(db.pago.whatsapp)+"?text="+encodeURIComponent("Hola, necesito ayuda con Penny Auction"+(session?" (usuario: "+session+")":""))}
+             target="_blank" rel="noreferrer"
+             style={{pointerEvents:"auto",display:"flex",alignItems:"center",gap:6,background:"#25d366",color:"#fff",fontWeight:800,fontSize:13,textDecoration:"none",padding:"11px 16px",borderRadius:999,border:"2px solid #2a2140",boxShadow:"0 3px 0 #2a2140"}}>
+            <span style={{fontSize:18}}>💬</span> Soporte
+          </a>
+        </div>
+      )}
+
       {toast && <div className="toast" style={{background:toast.win?"#dcfce7":"#ffe4e6",color:toast.win?"#15803d":"#be123c"}}>{toast.t}</div>}
 
       {detail && <DetailSheet a={detail} onBid={()=>bid(detail.id)} onClose={()=>setDetailId(null)} />}
@@ -435,7 +446,7 @@ function ShopModal({ db, setDb, user, onClose, setToast }){
               <div style={{fontSize:14,marginTop:8,lineHeight:1.7}}>
                 {pg.banco && <div>🏦 Banco: <b>{pg.banco}</b></div>}
                 <div>📱 Teléfono: <b>{pg.telefono}</b></div>
-                {pg.cedula && <div>🪪 Cédula/RIF: <b>{pg.cedula}</b></div>}
+                {pg.cedula && <div>📄 Cédula/RIF: <b>{pg.cedula}</b></div>}
                 {pg.titular && <div>👤 Titular: <b>{pg.titular}</b></div>}
                 {pg.nota && <div style={{marginTop:6,fontSize:13,color:"#6b21a8"}}>{pg.nota}</div>}
               </div>
@@ -545,7 +556,7 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
         <div className="sect">
           <b>📲 Datos de Pago Móvil</b>
           <div style={{fontSize:11,color:"#888",margin:"4px 0 8px"}}>Esto lo verán los usuarios al comprar monedas.</div>
-          {[["banco","Banco (ej. Banesco 0134)"],["telefono","Teléfono (ej. 0414-1234567)"],["cedula","Cédula o RIF"],["titular","Nombre del titular"],["nota","Nota (WhatsApp para enviar comprobante, tasa del día…)"]].map(([k,ph])=>(
+          {[["banco","Banco (ej. Banesco 0134)"],["telefono","Teléfono (ej. 0414-1234567)"],["cedula","Cédula o RIF"],["titular","Nombre del titular"],["whatsapp","WhatsApp de soporte (ej. 0414-1234567)"],["nota","Nota (tasa del día, instrucciones para el comprobante…)"]].map(([k,ph])=>(
             <input key={k} className="field" placeholder={ph} value={pg[k]||""} onChange={e=>{ setPgMsg(""); setPg({...pg,[k]:e.target.value}); }} />
           ))}
           <button className="primary" onClick={savePago}>💾 Guardar datos de pago</button>

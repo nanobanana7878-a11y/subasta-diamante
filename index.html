@@ -189,6 +189,16 @@ function App(){
   REFRESH=refresh;
   useEffect(()=>{ refresh().then(u=>{ if(u) setSession(u); }); },[]);
   useEffect(()=>{ if(!session) return; const t=setInterval(refresh,20000); return ()=>clearInterval(t); },[session]);
+  const applySettings=async()=>{
+    if(dbRef.current.users[sessRef.current]?.role==="admin") return;
+    const {data}=await sb.from("auction_settings").select("*"); if(!data||!data.length) return;
+    const m={}; data.forEach(r=>{m[r.item]=r;});
+    setAuctions(prev=>prev.map(a=>{ const c=m[a.item.name]; if(!c) return a;
+      const sp=Number(c.start_price), fp=Number(c.floor_pct), st=Number(c.step);
+      if(c.disabled===a.disabled&&sp===a.startPrice&&fp===a.floorPct&&st===a.step) return a;
+      const n={...a,disabled:c.disabled,startPrice:sp,floorPct:fp,step:st}; n.floor=Math.round(sp*fp); if(sp!==a.startPrice) n.price=sp; return n; }));
+  };
+  useEffect(()=>{ applySettings(); const t=setInterval(applySettings,15000); return ()=>clearInterval(t); },[]);
   const cfgRef=useRef(db.config); cfgRef.current=db.config;
   const sessRef=useRef(session); sessRef.current=session;
   const dbRef=useRef(db); dbRef.current=db;
@@ -246,7 +256,7 @@ function App(){
     if(!auctions.some(a=>a.ended)) return;
     const t=setTimeout(()=>setAuctions(prev=>prev.map(a=>{
       if(!a.ended) return a; const na=makeAuction(NEXT_START);
-      na.item=a.item; na.startPrice=a.startPrice; na.price=a.startPrice; na.floor=a.floor; na.floorPct=a.floorPct; na.step=a.step; return na;
+      na.item=a.item; na.startPrice=a.startPrice; na.price=a.startPrice; na.floor=a.floor; na.floorPct=a.floorPct; na.step=a.step; na.disabled=a.disabled; return na;
     })),3500);
     return ()=>clearTimeout(t);
   },[auctions]);
@@ -475,7 +485,8 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
   const approve=async(pur)=>{ await sb.rpc("approve_purchase",{p_id:pur.id}); REFRESH(); };
   const reject=async(pur)=>{ await sb.rpc("reject_purchase",{p_id:pur.id}); REFRESH(); };
   const setCoins=(uname,val)=>setDb(prev=>({...prev, users:{...prev.users,[uname]:{...prev.users[uname],coins:Math.max(0,val)}}}));
-  const toggleAuction=(id)=>setAuctions(prev=>prev.map(a=>a.id===id?{...a,disabled:!a.disabled}:a));
+  const saveAuction=(a,over)=>sb.rpc("admin_set_auction",{p_item:a.item.name,p_disabled:over.disabled??a.disabled,p_start:a.startPrice,p_pct:a.floorPct,p_step:a.step});
+  const toggleAuction=(id)=>{ const a=auctions.find(x=>x.id===id); setAuctions(prev=>prev.map(x=>x.id===id?{...x,disabled:!x.disabled}:x)); if(a) saveAuction(a,{disabled:!a.disabled}); };
   const setField=(id,f,v)=>setAuctions(prev=>prev.map(a=>{ if(a.id!==id) return a; const n={...a,[f]:v}; n.floor=Math.round(n.startPrice*n.floorPct); if(f==="startPrice") n.price=v; return n; }));
   const users=Object.entries(db.users).filter(([,u])=>u.role!=="admin");
   return (
@@ -538,7 +549,7 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
               <div style={{display:"flex",gap:8}}>
                 {[["Precio","startPrice",a.startPrice],["Suelo %","floorPct",Math.round(a.floorPct*100)],["Paso $","step",a.step]].map(([lab,f,val])=>(
                   <label key={f} style={{flex:1,fontSize:11,color:"#888",display:"flex",flexDirection:"column",gap:4}}>{lab}
-                    <input type="number" value={val} onChange={e=>setField(a.id,f,f==="floorPct"?Number(e.target.value)/100:Number(e.target.value))}
+                    <input type="number" value={val} onChange={e=>setField(a.id,f,f==="floorPct"?Number(e.target.value)/100:Number(e.target.value))} onBlur={()=>saveAuction(a,{})}
                       style={{padding:8,borderRadius:8,border:"1.5px solid #dcdce6",background:"#fafafc",width:"100%",boxSizing:"border-box"}} />
                   </label>
                 ))}

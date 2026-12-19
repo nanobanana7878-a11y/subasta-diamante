@@ -126,6 +126,7 @@ const SUPABASE_URL = "https://xwpqetdciwzmdywxwwdx.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_R41Q1GCW2bIQgzZq5d-ENQ_JIVMkSdi";
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 let REFRESH = async () => {};
+const OVR = {};
 async function fetchAll(){
   const {data:{user}} = await sb.auth.getUser(); if(!user) return null;
   const [pr,pz,pu] = await Promise.all([
@@ -189,19 +190,11 @@ function App(){
   REFRESH=refresh;
   useEffect(()=>{ refresh().then(u=>{ if(u) setSession(u); }); },[]);
   useEffect(()=>{ if(!session) return; const t=setInterval(refresh,20000); return ()=>clearInterval(t); },[session]);
-  const applySettings=async()=>{
-    if(dbRef.current.users[sessRef.current]?.role==="admin") return;
-    const {data}=await sb.from("auction_settings").select("*"); if(!data||!data.length) return;
-    const m={}; data.forEach(r=>{m[r.item]=r;});
-    setAuctions(prev=>prev.map(a=>{ const c=m[a.item.name]; if(!c) return a;
-      const sp=Number(c.start_price), fp=Number(c.floor_pct), st=Number(c.step);
-      if(c.disabled===a.disabled&&sp===a.startPrice&&fp===a.floorPct&&st===a.step) return a;
-      const n={...a,disabled:c.disabled,startPrice:sp,floorPct:fp,step:st}; n.floor=Math.round(sp*fp); if(sp!==a.startPrice) n.price=sp; return n; }));
-  };
-  useEffect(()=>{ applySettings(); const t=setInterval(applySettings,15000); return ()=>clearInterval(t); },[]);
+  useEffect(()=>{ sb.from("app_settings").select("*").eq("key","bots").then(({data})=>{ if(data&&data[0]) setDb(prev=>({...prev,config:{...prev.config,...data[0].value}})); }); },[]);
   const cfgRef=useRef(db.config); cfgRef.current=db.config;
   const sessRef=useRef(session); sessRef.current=session;
   const dbRef=useRef(db); dbRef.current=db;
+  const auctionsRef=useRef(auctions); auctionsRef.current=auctions;
 
   const me = session ? db.users[session] : null;
   const isAdmin = me?.role==="admin";
@@ -212,58 +205,42 @@ function App(){
   const awardPrize=(item,price)=>setDb(prev=>{ const u=prev.users[sessRef.current]; if(!u) return prev;
     return {...prev, users:{...prev.users,[sessRef.current]:{...u,prizes:[...u.prizes,{item:item.name,price,at:Date.now()}]}}}; });
 
-  const bid=(id)=>{
+  const offRef=useRef(0), wonRef=useRef({});
+  const bid=async(id)=>{
     if(!session){ setModal("auth"); return; }
     if(isAdmin){ setToast({t:"El admin no juega, usa una cuenta de usuario",win:false}); return; }
     if((dbRef.current.users[session]?.coins??0)<1){ setModal("shop"); return; }
-    let did=false;
-    setAuctions(prev=>prev.map(a=>{
-      if(a.id!==id||a.ended||a.disabled||a.remaining>LIVE_AT) return a;
-      const atFloor=a.price<=a.floor; did=true;
-      return {...a, price:atFloor?a.floor:a.price-a.step, leader:{name:session,isMe:true},
-        remaining:RESET_TO, nextBotAt:3+Math.random()*4,
-        feed:[{name:session,isMe:true,time:clock()},...a.feed].slice(0,25)};
-    }));
-    if(did){ spendCoin(); sb.rpc("spend_coin").then(()=>refresh()); }
+    const cur=auctionsRef.current.find(x=>x.id===id); if(!cur||cur.ended||cur.disabled||cur.remaining>LIVE_AT) return;
+    const r=await sb.rpc("place_bid",{p_item:cur.item.name});
+    if(r.error) setToast({t:r.error.message,win:false});
+    syncServer(); refresh();
   };
-
-  useEffect(()=>{
-    const iv=setInterval(()=>{
-      setAuctions(prev=>prev.map(a=>{
-        if(a.ended||a.disabled) return a;
-        let rem=+(a.remaining-0.2).toFixed(2);
-        let {leader,price,nextBotAt,feed}=a;
-        const cfg=cfgRef.current;
-        if(cfg.botsOn && rem<=LIVE_AT && rem>0.3 && rem<=nextBotAt && price-a.step>=a.floor){
-          if(Math.random()<cfg.activity){
-            const list=cfg.names.length?cfg.names:["Anónimo"];
-            const nm=list[Math.floor(Math.random()*list.length)];
-            leader={name:nm,isMe:false}; price-=a.step; rem=RESET_TO; nextBotAt=2+Math.random()*3;
-            feed=[{name:nm,isMe:false,time:clock()},...feed].slice(0,25);
-          } else nextBotAt=Math.max(0.5,rem-0.6);
-        }
-        if(rem<=0){
-          if(leader?.isMe && sessRef.current){ awardPrize(a.item,price); sb.rpc("award_prize",{p_item:a.item.name,p_price:price}).then(()=>REFRESH()); setToast({t:`¡Ganaste el ${a.item.name} por ${price} $! 🎉`,win:true}); }
-          return {...a, remaining:0, ended:true, leader, price, feed};
-        }
-        return {...a, remaining:rem, leader, price, nextBotAt, feed};
-      }));
-    },200);
-    return ()=>clearInterval(iv);
-  },[]);
-
-  useEffect(()=>{
-    if(!auctions.some(a=>a.ended)) return;
-    const t=setTimeout(()=>setAuctions(prev=>prev.map(a=>{
-      if(!a.ended) return a; const na=makeAuction(NEXT_START);
-      na.item=a.item; na.startPrice=a.startPrice; na.price=a.startPrice; na.floor=a.floor; na.floorPct=a.floorPct; na.step=a.step; na.disabled=a.disabled; return na;
-    })),3500);
-    return ()=>clearTimeout(t);
-  },[auctions]);
+  const syncServer=async()=>{
+    const {data,error}=await sb.rpc("tick"); if(error||!data) return;
+    offRef.current=Date.parse(data.now)-Date.now();
+    const myId=dbRef.current.users[sessRef.current]?.id;
+    const fmt=(d)=>{ const x=new Date(d); return String(x.getHours()).padStart(2,"0")+":"+String(x.getMinutes()).padStart(2,"0")+":"+String(x.getSeconds()).padStart(2,"0"); };
+    const next=[];
+    data.auctions.forEach(r=>{
+      const idx=ITEMS.findIndex(i=>i.name===r.item); if(idx<0) return;
+      const endsAt=Date.parse(r.ends_at), mine=!!myId&&r.leader_user===myId;
+      if(r.status==="ended"&&mine&&!wonRef.current[r.item+r.rnd]){ wonRef.current[r.item+r.rnd]=1; setToast({t:`¡Ganaste el ${r.item} por ${Number(r.price)} $! 🎉`,win:true}); refresh(); }
+      next.push({id:idx+1,item:ITEMS[idx],endsAt,round:r.rnd,ended:r.status==="ended",disabled:r.disabled,
+        remaining:r.status==="ended"?0:Math.max(0,(endsAt-(Date.now()+offRef.current))/1000),
+        startPrice:Number(r.cfg_start??r.start_price), floorPct:Number(r.cfg_pct??(r.floor_price/r.start_price)), step:Number(r.cfg_step??r.step),
+        price:Number(r.price), floor:Number(r.floor_price),
+        leader:r.leader?{name:r.leader,isMe:mine}:null,
+        feed:data.bids.filter(x=>x.item===r.item&&x.rnd===r.rnd).slice(0,25).map(x=>({name:x.name,isMe:!!myId&&x.user_id===myId,time:fmt(x.created_at)})),
+        ...(OVR[r.item]||{})});
+    });
+    next.sort((x,y)=>x.id-y.id); setAuctions(next);
+  };
+  useEffect(()=>{ syncServer(); const t=setInterval(syncServer,1500); return ()=>clearInterval(t); },[]);
+  useEffect(()=>{ const iv=setInterval(()=>setAuctions(prev=>prev.map(a=>a.endsAt?{...a,remaining:a.ended?0:Math.max(0,(a.endsAt-(Date.now()+offRef.current))/1000)}:a)),200); return ()=>clearInterval(iv); },[]);
 
   useEffect(()=>{ if(!toast) return; const t=setTimeout(()=>setToast(null),3500); return ()=>clearTimeout(t); },[toast]);
 
-  const jumpToLive=(id)=>setAuctions(prev=>prev.map(a=>a.id===id&&!a.ended&&!a.disabled&&a.remaining>LIVE_AT?{...a,remaining:15}:a));
+  const jumpToLive=()=>{};
 
   const openCard=(a)=>{
     if(a.disabled||a.ended) return;
@@ -486,10 +463,12 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
   const reject=async(pur)=>{ await sb.rpc("reject_purchase",{p_id:pur.id}); REFRESH(); };
   const setCoins=(uname,val)=>setDb(prev=>({...prev, users:{...prev.users,[uname]:{...prev.users[uname],coins:Math.max(0,val)}}}));
   const [saveMsg,setSaveMsg]=useState("");
+  const [log,setLog]=useState([]);
+  useEffect(()=>{ const f=()=>sb.from("auction_log").select("*").order("ended_at",{ascending:false}).limit(30).then(({data})=>setLog(data||[])); f(); const t=setInterval(f,8000); return ()=>clearInterval(t); },[]);
   const saveAuction=async(a)=>await sb.rpc("admin_set_auction",{p_item:a.item.name,p_disabled:!!a.disabled,p_start:a.startPrice,p_pct:a.floorPct,p_step:a.step});
-  const toggleAuction=(id)=>{ setSaveMsg(""); setAuctions(prev=>prev.map(x=>x.id===id?{...x,disabled:!x.disabled}:x)); };
-  const saveAll=async()=>{ setSaveMsg("Guardando…"); const rs=await Promise.all(auctions.map(saveAuction)); const bad=rs.find(r=>r.error); setSaveMsg(bad?"No se pudo guardar: "+bad.error.message:"✓ Cambios guardados. Todos los usuarios los verán en unos segundos."); };
-  const setField=(id,f,v)=>setAuctions(prev=>prev.map(a=>{ if(a.id!==id) return a; const n={...a,[f]:v}; n.floor=Math.round(n.startPrice*n.floorPct); if(f==="startPrice") n.price=v; return n; }));
+  const toggleAuction=(id)=>{ setSaveMsg(""); const t=auctions.find(x=>x.id===id); if(t) OVR[t.item.name]={...OVR[t.item.name],disabled:!t.disabled}; setAuctions(prev=>prev.map(x=>x.id===id?{...x,disabled:!x.disabled}:x)); };
+  const saveAll=async()=>{ setSaveMsg("Guardando…"); const rs=await Promise.all([...auctions.map(saveAuction), sb.rpc("admin_set_setting",{p_key:"bots",p_value:{botsOn:cfg.botsOn,activity:cfg.activity,names:cfg.names}})]); const bad=rs.find(r=>r.error); setSaveMsg(bad?"No se pudo guardar: "+bad.error.message:"✓ Cambios guardados. Todos los usuarios los verán en unos segundos."); };
+  const setField=(id,f,v)=>setAuctions(prev=>prev.map(a=>{ if(a.id!==id) return a; OVR[a.item.name]={...OVR[a.item.name],[f]:v}; const n={...a,[f]:v}; n.floor=Math.round(n.startPrice*n.floorPct); if(f==="startPrice") n.price=v; return n; }));
   const users=Object.entries(db.users).filter(([,u])=>u.role!=="admin");
   return (
     <div className="modal-bg" onClick={onClose}><div className="sheet" onClick={e=>e.stopPropagation()}>
@@ -541,11 +520,18 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
         </div>
 
         <div className="sect" style={{marginBottom:14}}>
+          <b>🏆 Ganadores (control interno)</b>
+          {log.length===0 && <div style={{fontSize:12,color:"#888",marginTop:6}}>Aún no hay subastas terminadas.</div>}
+          {log.map(g=>(<div key={g.id} className="row" style={{fontSize:13,marginTop:6}}><span>{g.item}</span><span><b>{g.winner}</b>{g.is_bot?" 🤖":""} · {Number(g.final_price)} $</span></div>))}
+        </div>
+
+        <div className="sect" style={{marginBottom:14}}>
           <b>Subastas</b>
+          <div style={{fontSize:11,color:"#888",marginTop:4}}>Precio, suelo y paso se aplican en la próxima ronda de cada subasta. Pausar actúa de inmediato.</div>
           {auctions.map(a=>(
             <div key={a.id} style={{padding:10,borderRadius:10,background:"#fff",marginTop:8,border:"1px solid #eee"}}>
               <div className="row" style={{marginBottom:8}}>
-                <div style={{fontSize:14,fontWeight:600}}>{a.item.emoji} {a.item.name}</div>
+                <div><div style={{fontSize:14,fontWeight:600}}>{a.item.emoji} {a.item.name}</div><div style={{fontSize:11,color:"#888"}}>{a.ended?"Ganó: ":"Va ganando: "}{a.leader?a.leader.name:"sin pujas"}</div></div>
                 <button className="mini" onClick={()=>toggleAuction(a.id)} style={{background:a.disabled?"#e5e5ec":"#dcfce7",color:a.disabled?"#888":"#15803d"}}>{a.disabled?"Activar":"Desactivar"}</button>
               </div>
               <div style={{display:"flex",gap:8}}>
@@ -558,7 +544,7 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
               </div>
             </div>
           ))}
-          <button className="primary" onClick={saveAll} style={{marginTop:14}}>💾 Guardar cambios</button>
+          <button className="primary" onClick={saveAll} style={{marginTop:14}}>💾 Guardar cambios (subastas y bots)</button>
           {saveMsg && <div style={{marginTop:8,textAlign:"center",fontSize:13,color:saveMsg.startsWith("✓")?"#15803d":saveMsg==="Guardando…"?"#888":"#dc2626"}}>{saveMsg}</div>}
         </div>
 

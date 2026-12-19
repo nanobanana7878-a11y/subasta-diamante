@@ -129,20 +129,22 @@ let REFRESH = async () => {};
 const OVR = {};
 async function fetchAll(){
   const {data:{user}} = await sb.auth.getUser(); if(!user) return null;
-  const [pr,pz,pu,pc,pg] = await Promise.all([
+  const [pr,pz,pu,pc,pg,nt] = await Promise.all([
     sb.from("profiles").select("*"),
     sb.from("prizes").select("*").order("created_at"),
     sb.from("purchases").select("*").order("created_at"),
     sb.from("prize_contacts").select("*"),
-    sb.from("app_settings").select("*").eq("key","pago_movil")]);
+    sb.from("app_settings").select("*").eq("key","pago_movil"),
+    sb.from("app_settings").select("*").eq("key","network")]);
   const cmap = {}; (pc.data||[]).forEach(c=>{ cmap[String(c.prize_id)]=c; });
   const pago = (pg.data&&pg.data[0]&&pg.data[0].value)||{};
+  const network = (nt.data&&nt.data[0]&&nt.data[0].value)||null;
   const profs = pr.data||[]; const byId = {}; const users = {};
   profs.forEach(p=>{ byId[p.id]=p.username; users[p.username]={id:p.id,coins:p.coins,role:p.role,prizes:[]}; });
   (pz.data||[]).forEach(z=>{ const n=byId[z.user_id]; if(n) users[n].prizes.push({id:String(z.id),item:z.item,price:Number(z.price),at:new Date(z.created_at).getTime(),contact:cmap[String(z.id)]||null}); });
   const purchases = (pu.data||[]).map(p=>({id:p.id,user:byId[p.user_id],coins:p.coins,price:Number(p.price),status:p.status}));
   const mine = profs.find(p=>p.id===user.id);
-  return {users,purchases,pago,username:mine?.username};
+  return {users,purchases,pago,network,username:mine?.username};
 }
 const defaultDB = () => ({
   users: {},
@@ -166,6 +168,10 @@ const PACKS = [ {coins:50,price:5},{coins:120,price:10},{coins:300,price:20},{co
 
 (function(){ try{ const r=new URLSearchParams(location.search).get("ref"); if(r && /^[a-zA-Z0-9_]{3,20}$/.test(r)) localStorage.setItem("ref", r.toLowerCase()); }catch(e){} })();
 function getRef(){ try{ return localStorage.getItem("ref")||""; }catch(e){ return ""; } }
+const NET_DEF={plans:[{coins:50,days:2,bonus:0},{coins:120,days:4,bonus:0},{coins:300,days:8,bonus:0},{coins:700,days:20,bonus:140}],levels:[10,10,10,10,10],require_active:true,max_packs:10,catalog:[]};
+function netCfg(db){ return {...NET_DEF,...((db&&db.network)||{})}; }
+function fmtLeft(ms){ ms=Math.max(0,ms); const s=Math.floor(ms/1000), h=Math.floor(s/3600), m=Math.floor(s%3600/60), ss=s%60, d=Math.floor(h/24), hh=h%24;
+  return (d>0?d+"d ":"")+String(hh).padStart(2,"0")+":"+String(m).padStart(2,"0")+":"+String(ss).padStart(2,"0"); }
 function waNum(t){ let d=String(t||"").replace(/\D/g,""); if(d.startsWith("0")) d="58"+d.slice(1); return d; }
 const LIVE_AT = 10, RESET_TO = 10, NEXT_START = 600;
 const color = (n)=>{ let h=0; for(const c of n) h=(h*31+c.charCodeAt(0))%360; return `hsl(${h} 60% 55%)`; };
@@ -194,7 +200,7 @@ function App(){
   const [syncErr, setSyncErr] = useState(null);
 
   useEffect(()=>saveDB(db),[db]);
-  const refresh=async()=>{ const r=await fetchAll(); if(!r) return null; setDb(prev=>({...prev,users:r.users,purchases:r.purchases,pago:r.pago})); return r.username; };
+  const refresh=async()=>{ try{ await sb.rpc("process_packs"); }catch(e){} const r=await fetchAll(); if(!r) return null; setDb(prev=>({...prev,users:r.users,purchases:r.purchases,pago:r.pago,network:r.network})); return r.username; };
   REFRESH=refresh;
   useEffect(()=>{ refresh().then(u=>{ if(u) setSession(u); }); },[]);
   useEffect(()=>{ if(!session) return; const t=setInterval(refresh,20000); return ()=>clearInterval(t); },[session]);
@@ -434,8 +440,9 @@ function AuthModal({ db, setDb, onClose, onLogin }){
 
 function ShopModal({ db, setDb, user, onClose, setToast }){
   const myPending=db.purchases.filter(p=>p.user===user&&p.status==="pending");
+  const nc=netCfg(db); const planOf=(c)=>nc.plans.find(x=>Number(x.coins)===c);
   const buy=async(pk)=>{ const {error}=await sb.rpc("request_purchase",{p_coins:pk.coins,p_price:pk.price});
-    if(error){ setToast({t:"No se pudo enviar la solicitud",win:false}); return; }
+    if(error){ setToast({t:/Máximo/i.test(error.message)?error.message:"No se pudo enviar la solicitud",win:false}); return; }
     await REFRESH(); setToast({t:`Solicitud de ${pk.coins} monedas enviada. El admin la aprobará.`,win:true}); };
   return (
     <div className="modal-bg" onClick={onClose}><div className="sheet" onClick={e=>e.stopPropagation()}>
@@ -458,9 +465,10 @@ function ShopModal({ db, setDb, user, onClose, setToast }){
             </div>
           ) : <div style={{fontSize:12,color:"#b45309",marginBottom:12}}>⚠️ Los datos de pago aún no están configurados.</div>;
         })()}
+        <div style={{fontSize:12,color:"#6b21a8",marginBottom:10}}>ℹ️ Cada paquete te da sus monedas <b>completas todos los días</b> durante su vigencia. Las que no uses antes de la renovación (cada 24 h desde la activación) se pierden.</div>
         {PACKS.map((pk,i)=>(
           <div className="coinpack" key={i}>
-            <div><b style={{fontSize:18}}>🎟️ {pk.coins}</b> monedas</div>
+            <div><b style={{fontSize:18}}>🎟️ {pk.coins}</b> monedas{planOf(pk.coins)&&<div style={{fontSize:11,color:"#7c3aed",marginTop:2}}>{planOf(pk.coins).days} días · renueva cada 24 h{Number(planOf(pk.coins).bonus)>0?" · ⭐ VIP +"+planOf(pk.coins).bonus+" de canje":""}</div>}</div>
             <button className="mini" style={{background:"linear-gradient(135deg,#7c3aed,#a855f7)",color:"#fff"}} onClick={()=>buy(pk)}>Comprar · {pk.price} €</button>
           </div>
         ))}
@@ -470,6 +478,111 @@ function ShopModal({ db, setDb, user, onClose, setToast }){
         </div>}
       </div>
     </div></div>
+  );
+}
+
+function OfficeBox({ setToast }){
+  const [o,setO]=useState(null); const [,setTick]=useState(0); const [busy,setBusy]=useState(false);
+  const load=()=>sb.rpc("my_office").then(({data})=>{ if(data) setO(data); });
+  useEffect(()=>{ load(); const t=setInterval(()=>setTick(x=>x+1),1000); const t2=setInterval(load,30000); return ()=>{ clearInterval(t); clearInterval(t2); }; },[]);
+  if(!o) return null;
+  const redeem=async(name)=>{ if(busy) return; setBusy(true); const {error}=await sb.rpc("redeem_prize",{p_name:name}); setBusy(false);
+    if(error){ setToast({t:error.message,win:false}); return; }
+    await REFRESH(); load(); setToast({t:"¡Canjeado! Deja tus datos en 'Mis premios' 🎁",win:true}); };
+  const box={marginBottom:14};
+  return (
+    <div>
+      <div className="sect" style={box}>
+        <div className="row"><b>📦 Mis paquetes activos</b>{o.vip && <span style={{fontSize:11,fontWeight:800,background:"#fde68a",color:"#92400e",padding:"3px 9px",borderRadius:999}}>⭐ AFILIADO VIP</span>}</div>
+        {o.packs.length===0 ? <div style={{fontSize:13,color:"#888",marginTop:6}}>No tienes paquetes activos. Compra uno para recibir monedas diarias y activar tus comisiones.</div>
+          : o.packs.map(pk=>{ const last=pk.cycles_done>=pk.total_days; return (
+            <div key={pk.id} style={{marginTop:10,paddingTop:8,borderTop:"1px solid #eee",fontSize:13}}>
+              <div className="row"><b>🎟️ Paquete {pk.coins}</b><span>Día {pk.cycles_done}/{pk.total_days}</span></div>
+              <div style={{color:"#555",marginTop:2}}>Te quedan <b>{pk.remaining}</b> de {pk.coins} monedas de hoy</div>
+              <div style={{color:"#7c3aed",marginTop:2}}>{last?"⏳ Vence en ":"🔄 Se renueva en "}<b>{fmtLeft(Date.parse(pk.next_renew_at)-Date.now())}</b></div>
+              {Number(pk.bonus)>0 && <div style={{color:"#92400e",fontSize:12,marginTop:2}}>⭐ Al terminar recibes {pk.bonus} monedas de canje</div>}
+            </div>); })}
+      </div>
+
+      <div className="sect" style={box}>
+        <div className="row"><b>🎁 Monedas de canje</b><b style={{fontSize:18}}>{o.canje}</b></div>
+        <div style={{fontSize:11,color:"#888",marginTop:4}}>Solo sirven para canjear premios especiales, no para pujar.</div>
+        {(o.catalog||[]).length===0 ? <div style={{fontSize:12,color:"#888",marginTop:8}}>Aún no hay premios de canje disponibles.</div>
+          : o.catalog.map((c,i)=>(
+            <div key={i} className="row" style={{marginTop:10,fontSize:13}}>
+              <span>{c.name} · <b>{c.cost}</b></span>
+              <button className="mini" disabled={busy||o.canje<c.cost} style={{background:o.canje>=c.cost?"#7c3aed":"#e5e5ec",color:o.canje>=c.cost?"#fff":"#999"}} onClick={()=>redeem(c.name)}>Canjear</button>
+            </div>))}
+      </div>
+
+      <div className="sect" style={box}>
+        <b>🌐 Mi red (5 niveles)</b>
+        <div style={{fontSize:12,marginTop:6,color:o.active?"#15803d":"#b45309"}}>
+          {o.active?"✅ Comisiones activas (tienes un paquete activo).":"⚠️ Sin paquete activo: las comisiones de tu red se pierden."}
+          {Number(o.lost)>0 && <span> · Perdidas: {o.lost}</span>}
+        </div>
+        <table style={{marginTop:8}}><thead><tr><th>Nivel</th><th>Personas</th><th>%</th><th>Ganado</th></tr></thead>
+          <tbody>{o.levels.map(l=>(<tr key={l.level}><td>{l.level}</td><td>{l.members}</td><td>{l.pct}%</td><td>🎁 {l.earned}</td></tr>))}</tbody></table>
+      </div>
+    </div>
+  );
+}
+
+function AdminNetwork({ db }){
+  const base=netCfg(db);
+  const [plans,setPlans]=useState(()=>base.plans.map(p=>({...p})));
+  const [levels,setLevels]=useState(()=>base.levels.slice());
+  const [req,setReq]=useState(base.require_active!==false);
+  const [maxp,setMaxp]=useState(base.max_packs);
+  const [cat,setCat]=useState(()=>(base.catalog||[]).map(c=>({...c})));
+  const [nm,setNm]=useState(""); const [cs,setCs]=useState(""); const [msg,setMsg]=useState(""); const [ov,setOv]=useState(null);
+  useEffect(()=>{ sb.rpc("admin_network_overview").then(({data})=>{ if(data) setOv(data); }); },[]);
+  const setPlan=(i,f,v)=>{ setMsg(""); setPlans(plans.map((p,j)=>j===i?{...p,[f]:v}:p)); };
+  const save=async()=>{
+    setMsg("Guardando…");
+    const value={ plans:plans.map(p=>({coins:Number(p.coins),days:Number(p.days),bonus:Number(p.bonus||0)})), levels:levels.map(Number),
+      require_active:req, max_packs:Number(maxp), catalog:cat.map(c=>({name:c.name,cost:Number(c.cost)})) };
+    const {error}=await sb.rpc("admin_set_network_settings",{p_value:value});
+    if(error){ setMsg("Error: "+error.message); return; } await REFRESH(); setMsg("✓ Guardado");
+  };
+  const inp={padding:7,borderRadius:8,border:"1.5px solid #dcdce6",width:"100%",boxSizing:"border-box"};
+  return (
+    <div className="sect">
+      <b>🌐 Paquetes, VIP y red de referidos</b>
+      {ov && <div style={{fontSize:12,color:"#555",margin:"6px 0"}}>Paquetes activos: <b>{ov.active_packs}</b> · Monedas de canje en circulación: <b>{ov.canje_outstanding}</b></div>}
+      <div style={{fontSize:12,color:"#888",margin:"8px 0 4px"}}>Duración (días) y bono de canje por paquete</div>
+      {plans.map((p,i)=>(
+        <div key={i} style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}>
+          <span style={{width:90,fontSize:13}}>🎟️ {p.coins}</span>
+          <label style={{flex:1,fontSize:11,color:"#888"}}>Días<input type="number" style={inp} value={p.days} onChange={e=>setPlan(i,"days",e.target.value)} /></label>
+          <label style={{flex:1,fontSize:11,color:"#888"}}>Bono canje<input type="number" style={inp} value={p.bonus||0} onChange={e=>setPlan(i,"bonus",e.target.value)} /></label>
+        </div>))}
+      <div style={{fontSize:12,color:"#888",margin:"10px 0 4px"}}>% de comisión por nivel (sobre las monedas que compra el referido)</div>
+      <div style={{display:"flex",gap:6}}>
+        {levels.map((v,i)=>(<label key={i} style={{flex:1,fontSize:11,color:"#888"}}>N{i+1}<input type="number" style={inp} value={v} onChange={e=>{ setMsg(""); setLevels(levels.map((x,j)=>j===i?e.target.value:x)); }} /></label>))}
+      </div>
+      <label style={{display:"flex",gap:8,alignItems:"center",fontSize:13,marginTop:10}}>
+        <input type="checkbox" checked={req} onChange={e=>{ setMsg(""); setReq(e.target.checked); }} /> Para cobrar comisiones, el afiliado debe tener un paquete activo
+      </label>
+      <label style={{display:"block",fontSize:11,color:"#888",marginTop:10}}>Máximo de paquetes activos por usuario
+        <input type="number" style={{...inp,width:100,display:"block"}} value={maxp} onChange={e=>{ setMsg(""); setMaxp(e.target.value); }} /></label>
+
+      <div style={{fontSize:12,color:"#888",margin:"12px 0 4px"}}>Premios que se canjean con monedas de canje</div>
+      {cat.map((c,i)=>(<div key={i} className="row" style={{fontSize:13,marginBottom:4}}><span>{c.name} · <b>{c.cost}</b></span><button className="mini" style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>{ setMsg(""); setCat(cat.filter((_,j)=>j!==i)); }}>Quitar</button></div>))}
+      <div style={{display:"flex",gap:6,marginTop:6}}>
+        <input className="field" style={{marginBottom:0,flex:2}} placeholder="Nombre del premio" value={nm} onChange={e=>setNm(e.target.value)} />
+        <input className="field" style={{marginBottom:0,flex:1}} placeholder="Costo" type="number" value={cs} onChange={e=>setCs(e.target.value)} />
+        <button className="mini" style={{background:"#7c3aed",color:"#fff",padding:"0 14px"}} onClick={()=>{ if(nm.trim()&&Number(cs)>0){ setMsg(""); setCat([...cat,{name:nm.trim(),cost:Number(cs)}]); setNm(""); setCs(""); } }}>+</button>
+      </div>
+      <button className="primary" style={{marginTop:12}} onClick={save}>💾 Guardar configuración</button>
+      {msg && <div style={{marginTop:8,textAlign:"center",fontSize:13,color:msg.startsWith("✓")?"#15803d":msg==="Guardando…"?"#888":"#dc2626"}}>{msg}</div>}
+
+      {ov && ov.commissions.length>0 && <div style={{marginTop:14}}>
+        <div style={{fontSize:12,color:"#888",marginBottom:4}}>Últimas comisiones</div>
+        {ov.commissions.slice(0,15).map((c,i)=>(<div key={i} className="row" style={{fontSize:12,marginTop:5}}>
+          <span>@{c.sponsor} ← @{c.from} (N{c.level})</span><span>{c.status==="paid"?"🎁 +"+c.amount:"✖ perdida "+c.amount}</span></div>))}
+      </div>}
+    </div>
   );
 }
 
@@ -560,6 +673,7 @@ function PrizesModal({ me, user, coins, onClose, onLogout, setToast }){
       <div className="pad">
         <div className="row" style={{marginBottom:14}}><div className="h2" style={{margin:0}}>👤 {user}</div><button className="close-x" onClick={onClose}>×</button></div>
         <div className="sect"><div className="row"><span>Monedas activas</span><b style={{fontSize:18}}>🎟️ {coins}</b></div></div>
+        <OfficeBox setToast={setToast} />
         <ReferralBox user={user} setToast={setToast} />
         <div className="h2" style={{fontSize:16}}>🏆 Mis premios</div>
         {me.prizes.length===0 ? <div style={{fontSize:13,color:"#888"}}>Aún no has ganado ningún premio.</div>
@@ -632,6 +746,8 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
           ); })()}
 
         <AdminReferrals />
+
+        <AdminNetwork db={db} />
 
         <div className="sect">
           <b>👥 Usuarios y saldo</b>

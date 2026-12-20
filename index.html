@@ -955,6 +955,13 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
         <AdminNetwork db={db} />
         </Fold>
 
+        <Fold title={"🎁 Premios de canje (Exchange)"}>
+        <div style={{padding:"10px 14px 14px"}}>
+          <div style={{fontSize:12,color:"#888",marginBottom:10}}>Premios que los jugadores canjean con sus monedas de canje. Pon nombre, costo, descripción y foto.</div>
+          <AdminPrizes db={db} />
+        </div>
+        </Fold>
+
         <Fold title={"👥 Usuarios y saldo"}>
         <div className="sect">
           <b>👥 Usuarios y saldo</b>

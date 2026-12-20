@@ -144,7 +144,7 @@ async function fetchAll(){
   const pago = (pg.data&&pg.data[0]&&pg.data[0].value)||{};
   const network = (nt.data&&nt.data[0]&&nt.data[0].value)||null;
   const profs = pr.data||[]; const byId = {}; const users = {};
-  profs.forEach(p=>{ byId[p.id]=p.username; users[p.username]={id:p.id,coins:p.coins,role:p.role,prizes:[]}; });
+  profs.forEach(p=>{ byId[p.id]=p.username; users[p.username]={id:p.id,no:p.member_no,coins:p.coins,role:p.role,prizes:[]}; });
   (pz.data||[]).forEach(z=>{ const n=byId[z.user_id]; if(n) users[n].prizes.push({id:String(z.id),item:z.item,price:Number(z.price),at:new Date(z.created_at).getTime(),contact:cmap[String(z.id)]||null}); });
   const purchases = (pu.data||[]).map(p=>({id:p.id,user:byId[p.user_id],coins:p.coins,price:Number(p.price),status:p.status}));
   const mine = profs.find(p=>p.id===user.id);
@@ -518,6 +518,7 @@ function OfficeBox({ setToast }){
   const box={marginBottom:14};
   return (
     <div>
+      {o.member_no && <div style={{fontSize:13,background:"#ede9fe",color:"#5b21b6",borderRadius:10,padding:"9px 12px",marginBottom:12,textAlign:"center"}}>🆔 Tu código de afiliado: <b style={{fontSize:16}}>#{o.member_no}</b></div>}
       <div className="sect" style={box}>
         <div className="row"><b>📦 Mis paquetes activos</b>{o.vip && <span style={{fontSize:11,fontWeight:800,background:"#fde68a",color:"#92400e",padding:"3px 9px",borderRadius:999}}>⭐ AFILIADO VIP</span>}</div>
         {o.packs.length===0 ? <div style={{fontSize:13,color:"#888",marginTop:6}}>No tienes paquetes activos. Compra uno para recibir monedas diarias y activar tus comisiones.</div>
@@ -550,6 +551,53 @@ function OfficeBox({ setToast }){
         <table style={{marginTop:8}}><thead><tr><th>Nivel</th><th>Personas</th><th>%</th><th>Ganado</th></tr></thead>
           <tbody>{o.levels.map(l=>(<tr key={l.level}><td>{l.level}</td><td>{l.members}</td><td>{l.pct}%</td><td>🎁 {l.earned}</td></tr>))}</tbody></table>
       </div>
+    </div>
+  );
+}
+
+function AdminFind(){
+  const [q,setQ]=useState(""); const [res,setRes]=useState(null);
+  useEffect(()=>{
+    if(!q.trim()){ setRes(null); return; }
+    const t=setTimeout(async()=>{ const {data,error}=await sb.rpc("admin_find_member",{p_q:q}); setRes(error?[]:(data||[])); },350);
+    return ()=>clearTimeout(t);
+  },[q]);
+  return (
+    <div className="sect">
+      <b>🔎 Buscar afiliado</b>
+      <input className="field" style={{margin:"8px 0"}} placeholder="Código (#1001), usuario, nombre o teléfono" value={q} onChange={e=>setQ(e.target.value)} />
+      {res && res.length===0 && <div style={{fontSize:13,color:"#888"}}>Sin resultados.</div>}
+      {(res||[]).map(m=>(
+        <div key={m.no||m.username} style={{padding:10,background:"#fff",border:"1px solid #eee",borderRadius:10,marginTop:8,fontSize:13}}>
+          <div className="row"><span><b style={{color:"#7c3aed"}}>#{m.no}</b> · <b>@{m.username}</b></span><span>🎟️ {m.coins} · 🎁 {m.canje}</span></div>
+          <div style={{color:"#666",marginTop:4}}>📦 Paquetes activos: <b>{m.packs}</b> · 👥 Directos: <b>{m.directs}</b> · Patrocinador: <b>{m.sponsor?("@"+m.sponsor):"—"}</b></div>
+          {m.contact ? <div style={{marginTop:4}}>👤 {m.contact.nombre} · <a href={"https://wa.me/"+waNum(m.contact.telefono)} target="_blank" rel="noreferrer" style={{color:"#15803d",fontWeight:700}}>📞 {m.contact.telefono}</a></div>
+                     : <div style={{marginTop:4,color:"#999"}}>Sin datos de contacto</div>}
+        </div>))}
+    </div>
+  );
+}
+
+function AdminRedemptions(){
+  const [rows,setRows]=useState(null); const [q,setQ]=useState("");
+  const load=()=>sb.rpc("admin_redemptions").then(({data})=>setRows(data||[]));
+  useEffect(()=>{ load(); const t=setInterval(load,15000); return ()=>clearInterval(t); },[]);
+  const toggle=async(r)=>{ await sb.rpc("admin_set_delivered",{p_prize_id:r.id,p_delivered:!r.delivered}); load(); };
+  const k=q.trim().toLowerCase().replace(/^#/,"");
+  const list=(rows||[]).filter(r=>!k||[r.username,String(r.no||""),r.item,r.nombre||"",String(r.telefono||"")].some(x=>String(x).toLowerCase().includes(k)));
+  return (
+    <div className="sect">
+      <b>🎁 Canjes de premios</b>
+      <input className="field" style={{margin:"8px 0"}} placeholder="Filtrar por usuario, código, premio o teléfono" value={q} onChange={e=>setQ(e.target.value)} />
+      {rows && rows.length===0 && <div style={{fontSize:13,color:"#888"}}>Aún no hay canjes.</div>}
+      {list.map(r=>(
+        <div key={r.id} style={{padding:10,background:"#fff",border:"1px solid "+(r.delivered?"#bbf7d0":"#eee"),borderRadius:10,marginTop:8,fontSize:13}}>
+          <div className="row"><span><b>{r.item}</b></span><span style={{color:"#888",fontSize:11}}>{new Date(r.at).toLocaleString()}</span></div>
+          <div style={{marginTop:4}}><b style={{color:"#7c3aed"}}>#{r.no}</b> · @{r.username}</div>
+          {r.nombre ? <div style={{marginTop:4}}>👤 {r.nombre} · <a href={"https://wa.me/"+waNum(r.telefono)} target="_blank" rel="noreferrer" style={{color:"#15803d",fontWeight:700}}>📞 {r.telefono}</a></div>
+                    : <div style={{marginTop:4,color:"#b45309"}}>⏳ Aún no dejó sus datos de contacto</div>}
+          <button className="mini" style={{marginTop:8,background:r.delivered?"#dcfce7":"#f0f0f6",color:r.delivered?"#15803d":"#666"}} onClick={()=>toggle(r)}>{r.delivered?"✅ Entregado":"Marcar como entregado"}</button>
+        </div>))}
     </div>
   );
 }
@@ -878,6 +926,7 @@ function PrizesModal({ me, user, coins, onClose, onLogout, setToast }){
 
 function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
   const [nameDraft,setNameDraft]=useState("");
+  const [uq,setUq]=useState("");
   const [pg,setPg]=useState(()=>({banco:"",telefono:"",cedula:"",titular:"",nota:"",...(db.pago||{})}));
   const [pgMsg,setPgMsg]=useState("");
   const savePago=async()=>{ setPgMsg("Guardando…"); const {error}=await sb.rpc("admin_set_pago_movil",{p_value:pg}); if(error){ setPgMsg("Error: "+error.message); return; } await REFRESH(); setPgMsg("✓ Guardado"); };
@@ -894,7 +943,7 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
   const toggleAuction=(id)=>{ setSaveMsg(""); const t=auctions.find(x=>x.id===id); if(t) OVR[t.item.name]={...OVR[t.item.name],disabled:!t.disabled}; setAuctions(prev=>prev.map(x=>x.id===id?{...x,disabled:!x.disabled}:x)); };
   const saveAll=async()=>{ setSaveMsg("Guardando…"); const rs=await Promise.all([...auctions.map(saveAuction), sb.rpc("admin_set_setting",{p_key:"bots",p_value:{botsOn:cfg.botsOn,activity:cfg.activity,names:cfg.names}})]); const bad=rs.find(r=>r.error); setSaveMsg(bad?"No se pudo guardar: "+bad.error.message:"✓ Cambios guardados. Todos los usuarios los verán en unos segundos."); };
   const setField=(id,f,v)=>setAuctions(prev=>prev.map(a=>{ if(a.id!==id) return a; OVR[a.item.name]={...OVR[a.item.name],[f]:v}; const n={...a,[f]:v}; n.floor=Math.round(n.startPrice*n.floorPct); if(f==="startPrice") n.price=v; return n; }));
-  const users=Object.entries(db.users).filter(([,u])=>u.role!=="admin");
+  const users=Object.entries(db.users).filter(([n,u])=>u.role!=="admin" && (!uq.trim() || n.toLowerCase().includes(uq.trim().toLowerCase().replace(/^#/,"")) || String(u.no||"")===uq.trim().replace(/^#/,"")));
   return (
     <div className="modal-bg" onClick={onClose}><div className="sheet" onClick={e=>e.stopPropagation()}>
       <div className="sheet-handle"></div>
@@ -912,6 +961,14 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
                 <button className="mini" style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>reject(p)}>Rechazar</button>
               </div></div>))}
         </div>
+        </Fold>
+
+        <Fold title={"🎁 Canjes de premios"}>
+        <AdminRedemptions />
+        </Fold>
+
+        <Fold title={"🔎 Buscar afiliado"}>
+        <AdminFind />
         </Fold>
 
         <Fold title={"📲 Pago móvil y soporte"}>
@@ -965,9 +1022,10 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
         <Fold title={"👥 Usuarios y saldo"}>
         <div className="sect">
           <b>👥 Usuarios y saldo</b>
+          <input className="field" style={{margin:"8px 0 4px"}} placeholder="🔎 Buscar por usuario o código (#1001)" value={uq} onChange={e=>setUq(e.target.value)} />
           {users.length===0?<div style={{fontSize:13,color:"#888",marginTop:6}}>Sin usuarios registrados.</div>
             :users.map(([name,u])=>(<div className="row" key={name} style={{marginTop:10}}>
-              <div>{name}</div>
+              <div>{u.no?<b style={{color:"#7c3aed"}}>#{u.no} </b>:null}{name}</div>
               <div style={{display:"flex",gap:6,alignItems:"center"}}>
                 <input type="number" value={u.coins} onChange={e=>setCoins(name,Number(e.target.value))} onBlur={e=>sb.rpc("admin_set_coins",{p_user:u.id,p_coins:Math.max(0,Number(e.target.value))}).then(()=>REFRESH())} style={{width:80,padding:7,borderRadius:8,border:"1.5px solid #dcdce6",background:"#fafafc"}} />🎟️
               </div></div>))}

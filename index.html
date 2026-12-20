@@ -172,6 +172,11 @@ const NET_DEF={plans:[{coins:50,days:2,bonus:0},{coins:120,days:4,bonus:0},{coin
 function netCfg(db){ return {...NET_DEF,...((db&&db.network)||{})}; }
 function fmtLeft(ms){ ms=Math.max(0,ms); const s=Math.floor(ms/1000), h=Math.floor(s/3600), m=Math.floor(s%3600/60), ss=s%60, d=Math.floor(h/24), hh=h%24;
   return (d>0?d+"d ":"")+String(hh).padStart(2,"0")+":"+String(m).padStart(2,"0")+":"+String(ss).padStart(2,"0"); }
+function resizeImage(file,max=900){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onerror=()=>rej(new Error("No se pudo leer el archivo"));
+  r.onload=()=>{ const im=new Image(); im.onerror=()=>rej(new Error("El archivo no es una imagen válida"));
+    im.onload=()=>{ const k=Math.min(1,max/Math.max(im.width,im.height)); const c=document.createElement("canvas"); c.width=Math.round(im.width*k); c.height=Math.round(im.height*k);
+      c.getContext("2d").drawImage(im,0,0,c.width,c.height); c.toBlob(b=>b?res(b):rej(new Error("No se pudo procesar la imagen")),"image/webp",0.85); };
+    im.src=r.result; }; r.readAsDataURL(file); }); }
 function waNum(t){ let d=String(t||"").replace(/\D/g,""); if(d.startsWith("0")) d="58"+d.slice(1); return d; }
 const LIVE_AT = 10, RESET_TO = 10, NEXT_START = 600;
 const color = (n)=>{ let h=0; for(const c of n) h=(h*31+c.charCodeAt(0))%360; return `hsl(${h} 60% 55%)`; };
@@ -205,7 +210,8 @@ function App(){
   useEffect(()=>{ refresh().then(u=>{ if(u) setSession(u); }); },[]);
   useEffect(()=>{ if(!session) return; const t=setInterval(refresh,20000); return ()=>clearInterval(t); },[session]);
   useEffect(()=>{ sb.from("app_settings").select("*").eq("key","bots").then(({data})=>{ if(data&&data[0]) setDb(prev=>({...prev,config:{...prev.config,...data[0].value}})); }); },[]);
-  useEffect(()=>{ sb.from("app_settings").select("*").eq("key","pago_movil").then(({data})=>{ if(data&&data[0]) setDb(prev=>({...prev,pago:data[0].value})); }); },[]);
+  useEffect(()=>{ sb.from("app_settings").select("*").in("key",["pago_movil","item_images"]).then(({data})=>{ if(data){ const m={}; data.forEach(r=>{ m[r.key]=r.value; }); setDb(prev=>({...prev,pago:m.pago_movil||prev.pago,images:m.item_images||prev.images||{}})); } }); },[]);
+  useEffect(()=>{ const f=()=>{ if(!document.hidden) sb.auth.getSession(); }; document.addEventListener("visibilitychange",f); return ()=>document.removeEventListener("visibilitychange",f); },[]);
   const cfgRef=useRef(db.config); cfgRef.current=db.config;
   const sessRef=useRef(session); sessRef.current=session;
   const dbRef=useRef(db); dbRef.current=db;
@@ -226,12 +232,19 @@ function App(){
     if(isAdmin){ setToast({t:"El admin no juega, usa una cuenta de usuario",win:false}); return; }
     if((dbRef.current.users[session]?.coins??0)<1){ setModal("shop"); return; }
     const cur=auctionsRef.current.find(x=>x.id===id); if(!cur||cur.ended||cur.disabled||cur.remaining>LIVE_AT) return;
-    const r=await sb.rpc("place_bid",{p_item:cur.item.name});
+    let r=await sb.rpc("place_bid",{p_item:cur.item.name});
+    if(r.error && /JWT|expired/i.test(r.error.message||"")){ await sb.auth.refreshSession(); r=await sb.rpc("place_bid",{p_item:cur.item.name}); }
     if(r.error) setToast({t:r.error.message,win:false});
     syncServer(); refresh();
   };
   const syncServer=async()=>{
-    const {data,error}=await sb.rpc("tick"); if(error){ console.error("tick error",error); setSyncErr("tick: "+(error.message||error.code||JSON.stringify(error))); return; } if(!data){ setSyncErr("tick devolvió vacío (null)"); return; } setSyncErr(null);
+    let {data,error}=await sb.rpc("tick");
+    if(error && /JWT|expired/i.test(error.message||"")){
+      const rf=await sb.auth.refreshSession();
+      if(rf.error||!rf.data?.session){ await sb.auth.signOut(); setSession(null); setModal(null); setToast({t:"Tu sesión expiró, inicia sesión de nuevo",win:false}); }
+      ({data,error}=await sb.rpc("tick"));
+    }
+    if(error){ console.error("tick error",error); setSyncErr("tick: "+(error.message||error.code||JSON.stringify(error))); return; } if(!data){ setSyncErr("tick devolvió vacío (null)"); return; } setSyncErr(null);
     offRef.current=Date.parse(data.now)-Date.now();
     const myId=dbRef.current.users[sessRef.current]?.id;
     const fmt=(d)=>{ const x=new Date(d); return String(x.getHours()).padStart(2,"0")+":"+String(x.getMinutes()).padStart(2,"0")+":"+String(x.getSeconds()).padStart(2,"0"); };
@@ -240,7 +253,7 @@ function App(){
       const idx=ITEMS.findIndex(i=>i.name===r.item); if(idx<0) return;
       const endsAt=Date.parse(r.ends_at), mine=!!myId&&r.leader_user===myId;
       if(r.status==="ended"&&mine&&!wonRef.current[r.item+r.rnd]){ wonRef.current[r.item+r.rnd]=1; setToast({t:`¡Ganaste el ${r.item} por ${Number(r.price)} $! 🎉`,win:true}); setModal("prizes"); refresh(); }
-      next.push({id:idx+1,item:ITEMS[idx],endsAt,round:r.rnd,ended:r.status==="ended",disabled:r.disabled,
+      next.push({id:idx+1,item:{...ITEMS[idx],img:((dbRef.current.images||{})[ITEMS[idx].name])||ITEMS[idx].img},endsAt,round:r.rnd,ended:r.status==="ended",disabled:r.disabled,
         remaining:r.status==="ended"?0:Math.max(0,(endsAt-(Date.now()+offRef.current))/1000),
         startPrice:Number(r.cfg_start??r.start_price), floorPct:Number(r.cfg_pct??(r.floor_price/r.start_price)), step:Number(r.cfg_step??r.step),
         price:Number(r.price), floor:Number(r.floor_price),
@@ -528,6 +541,50 @@ function OfficeBox({ setToast }){
   );
 }
 
+function AdminPhotos({ db, setDb }){
+  const [busy,setBusy]=useState(""); const [msg,setMsg]=useState("");
+  const imgs=db.images||{};
+  const upload=async(item,file)=>{
+    if(!file) return; setBusy(item.name); setMsg("Subiendo…");
+    try{
+      const blob=await resizeImage(file);
+      const ext=blob.type==="image/webp"?"webp":"png";
+      const path=item.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-"+Date.now()+"."+ext;
+      const up=await sb.storage.from("auction-images").upload(path,blob,{contentType:blob.type,upsert:true,cacheControl:"31536000"});
+      if(up.error) throw up.error;
+      const url=sb.storage.from("auction-images").getPublicUrl(path).data.publicUrl;
+      const {error}=await sb.rpc("admin_set_item_image",{p_item:item.name,p_url:url});
+      if(error) throw error;
+      setDb(prev=>({...prev,images:{...(prev.images||{}),[item.name]:url}})); setMsg("✓ Foto guardada: "+item.name);
+    }catch(e){ setMsg("Error: "+(e.message||e)); }
+    setBusy("");
+  };
+  const remove=async(item)=>{
+    setBusy(item.name); const {error}=await sb.rpc("admin_set_item_image",{p_item:item.name,p_url:null}); setBusy("");
+    if(error){ setMsg("Error: "+error.message); return; }
+    setDb(prev=>{ const im={...(prev.images||{})}; delete im[item.name]; return {...prev,images:im}; }); setMsg("✓ Foto quitada");
+  };
+  return (
+    <div className="sect">
+      <b>📷 Fotos de las subastas</b>
+      <div style={{fontSize:11,color:"#888",margin:"4px 0 8px"}}>Sube una imagen (JPG, PNG o WEBP). Se reduce sola para que cargue rápido.</div>
+      {ITEMS.map(it=>{ const cur=imgs[it.name]||it.img; return (
+        <div key={it.name} style={{display:"flex",alignItems:"center",gap:10,marginTop:8,paddingTop:8,borderTop:"1px solid #eee"}}>
+          <div style={{width:54,height:54,borderRadius:10,background:"#f3f3f8",display:"flex",alignItems:"center",justifyContent:"center",overflow:"hidden",flexShrink:0}}>
+            {cur?<img src={cur} alt="" style={{width:"100%",height:"100%",objectFit:"contain"}} />:<span style={{fontSize:28}}>{it.emoji}</span>}
+          </div>
+          <div style={{flex:1,fontSize:13}}><b>{it.name}</b>{imgs[it.name]&&<div style={{fontSize:11,color:"#15803d"}}>foto subida</div>}</div>
+          <label className="mini" style={{background:busy===it.name?"#e5e5ec":"#7c3aed",color:"#fff",cursor:"pointer",padding:"8px 12px",borderRadius:8,fontWeight:700,fontSize:12}}>
+            {busy===it.name?"…":"Subir"}
+            <input type="file" accept="image/*" style={{display:"none"}} disabled={!!busy} onChange={e=>{ upload(it,e.target.files[0]); e.target.value=""; }} />
+          </label>
+          {imgs[it.name] && <button className="mini" disabled={!!busy} style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>remove(it)}>Quitar</button>}
+        </div>); })}
+      {msg && <div style={{marginTop:10,textAlign:"center",fontSize:13,color:msg.startsWith("✓")?"#15803d":msg.startsWith("Error")?"#dc2626":"#888"}}>{msg}</div>}
+    </div>
+  );
+}
+
 function AdminNetwork({ db }){
   const base=netCfg(db);
   const [plans,setPlans]=useState(()=>base.plans.map(p=>({...p})));
@@ -746,6 +803,8 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
           ); })()}
 
         <AdminReferrals />
+
+        <AdminPhotos db={db} setDb={setDb} />
 
         <AdminNetwork db={db} />
 

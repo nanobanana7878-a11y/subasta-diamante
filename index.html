@@ -94,6 +94,10 @@
   .close-x { background: none; font-size: 26px; color: #aaa; line-height: 1; }
   .err { color: #e11d48; font-size: 13px; margin-bottom: 10px; }
   .sect { background: #f7f7fb; border: 1px solid #eaeaf2; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .fold { background: #fff; border: 2px solid #e6e1f2; border-radius: 14px; margin-bottom: 12px; overflow: hidden; }
+  .fold-head { width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 14px; background: #f6f4fb; border: 0; font-weight: 800; font-size: 14px; cursor: pointer; text-align: left; color: #2a2140; font-family: inherit; }
+  .fold-body .sect { background: transparent; border: 0; border-radius: 0; margin: 0; padding: 4px 14px 14px; }
+  .fold-body:not(.keep) .sect > b:first-child { display: none; }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .chip { display: inline-flex; align-items: center; gap: 6px; background: #ede9fe; color: #6d28d9; padding: 5px 10px; border-radius: 999px; font-size: 13px; }
   .chip button { background: none; color: #e11d48; font-size: 15px; }
@@ -177,6 +181,13 @@ function resizeImage(file,max=900){ return new Promise((res,rej)=>{ const r=new 
     im.onload=()=>{ const k=Math.min(1,max/Math.max(im.width,im.height)); const c=document.createElement("canvas"); c.width=Math.round(im.width*k); c.height=Math.round(im.height*k);
       c.getContext("2d").drawImage(im,0,0,c.width,c.height); c.toBlob(b=>b?res(b):rej(new Error("No se pudo procesar la imagen")),"image/webp",0.85); };
     im.src=r.result; }; r.readAsDataURL(file); }); }
+async function uploadImg(file,prefix){
+  const blob=await resizeImage(file); const ext=blob.type==="image/webp"?"webp":"png";
+  const path=prefix+"-"+Date.now()+"."+ext;
+  const up=await sb.storage.from("auction-images").upload(path,blob,{contentType:blob.type,upsert:true,cacheControl:"31536000"});
+  if(up.error) throw up.error;
+  return sb.storage.from("auction-images").getPublicUrl(path).data.publicUrl;
+}
 function waNum(t){ let d=String(t||"").replace(/\D/g,""); if(d.startsWith("0")) d="58"+d.slice(1); return d; }
 const LIVE_AT = 10, RESET_TO = 10, NEXT_START = 600;
 const color = (n)=>{ let h=0; for(const c of n) h=(h*31+c.charCodeAt(0))%360; return `hsl(${h} 60% 55%)`; };
@@ -210,7 +221,7 @@ function App(){
   useEffect(()=>{ refresh().then(u=>{ if(u) setSession(u); }); },[]);
   useEffect(()=>{ if(!session) return; const t=setInterval(refresh,20000); return ()=>clearInterval(t); },[session]);
   useEffect(()=>{ sb.from("app_settings").select("*").eq("key","bots").then(({data})=>{ if(data&&data[0]) setDb(prev=>({...prev,config:{...prev.config,...data[0].value}})); }); },[]);
-  useEffect(()=>{ sb.from("app_settings").select("*").in("key",["pago_movil","item_images"]).then(({data})=>{ if(data){ const m={}; data.forEach(r=>{ m[r.key]=r.value; }); setDb(prev=>({...prev,pago:m.pago_movil||prev.pago,images:m.item_images||prev.images||{}})); } }); },[]);
+  useEffect(()=>{ sb.from("app_settings").select("*").in("key",["pago_movil","item_images","item_meta"]).then(({data})=>{ if(data){ const m={}; data.forEach(r=>{ m[r.key]=r.value; }); setDb(prev=>({...prev,pago:m.pago_movil||prev.pago,images:m.item_images||prev.images||{},itemMeta:m.item_meta||prev.itemMeta||{}})); } }); },[]);
   useEffect(()=>{ const f=()=>{ if(!document.hidden) sb.auth.getSession(); }; document.addEventListener("visibilitychange",f); return ()=>document.removeEventListener("visibilitychange",f); },[]);
   const cfgRef=useRef(db.config); cfgRef.current=db.config;
   const sessRef=useRef(session); sessRef.current=session;
@@ -253,7 +264,7 @@ function App(){
       const idx=ITEMS.findIndex(i=>i.name===r.item); if(idx<0) return;
       const endsAt=Date.parse(r.ends_at), mine=!!myId&&r.leader_user===myId;
       if(r.status==="ended"&&mine&&!wonRef.current[r.item+r.rnd]){ wonRef.current[r.item+r.rnd]=1; setToast({t:`¡Ganaste el ${r.item} por ${Number(r.price)} $! 🎉`,win:true}); setModal("prizes"); refresh(); }
-      next.push({id:idx+1,item:{...ITEMS[idx],img:((dbRef.current.images||{})[ITEMS[idx].name])||ITEMS[idx].img},endsAt,round:r.rnd,ended:r.status==="ended",disabled:r.disabled,
+      next.push({id:idx+1,item:(()=>{ const b=ITEMS[idx], mt=(dbRef.current.itemMeta||{})[b.name]||{}; return {...b,label:mt.label||b.name,emoji:mt.emoji||b.emoji,buy:Number(mt.buy)>0?Number(mt.buy):b.buy,img:((dbRef.current.images||{})[b.name])||b.img}; })(),endsAt,round:r.rnd,ended:r.status==="ended",disabled:r.disabled,
         remaining:r.status==="ended"?0:Math.max(0,(endsAt-(Date.now()+offRef.current))/1000),
         startPrice:Number(r.cfg_start??r.start_price), floorPct:Number(r.cfg_pct??(r.floor_price/r.start_price)), step:Number(r.cfg_step??r.step),
         price:Number(r.price), floor:Number(r.floor_price),
@@ -319,7 +330,7 @@ function App(){
             : {t:"PROGRAMADA",bg:"#ede9fe",c:"#7c3aed"};
           return (
             <div key={a.id} className={"card"+(live?" live":"")} onClick={()=>openCard(a)}>
-              <div className="cname">{a.item.name}</div>
+              <div className="cname">{a.item.label||a.item.name}</div>
               <div className="cimg">{a.item.img?<img src={a.item.img} alt=""/>:<span className="emoji">{a.item.emoji}</span>}</div>
               <div style={{textAlign:"center"}}><span className="status-badge" style={{background:badge.bg,color:badge.c}}>{badge.t}</span></div>
               <div className="cprice-box">
@@ -340,6 +351,7 @@ function App(){
             setTab(k);
             if(k==="account"){ session?(isAdmin?setModal("admin"):setModal("prizes")):setModal("auth"); }
             if(k==="bids" && session && !isAdmin) setModal("shop");
+            if(k==="exchange"){ session?setModal("exchange"):setModal("auth"); }
           }}>
             <span className="ic">{ic}</span>{lb}
           </button>
@@ -361,6 +373,7 @@ function App(){
       {detail && <DetailSheet a={detail} onBid={()=>bid(detail.id)} onClose={()=>setDetailId(null)} />}
       {modal==="auth" && <AuthModal db={db} setDb={setDb} onClose={()=>setModal(null)} onLogin={(u)=>{setSession(u);setModal(null);}} />}
       {modal==="shop" && me && <ShopModal db={db} setDb={setDb} user={session} onClose={()=>setModal(null)} setToast={setToast} />}
+      {modal==="exchange" && session && <ExchangeModal db={db} isAdmin={isAdmin} setToast={setToast} onClose={()=>{ setModal(null); setTab("home"); }} />}
       {modal==="prizes" && me && <PrizesModal me={me} user={session} coins={coins} setToast={setToast} onClose={()=>setModal(null)} onLogout={()=>{sb.auth.signOut();setSession(null);setModal(null);setDb(d=>({...d,users:{},purchases:[]}));}} />}
       {modal==="admin" && isAdmin && <AdminModal db={db} setDb={setDb} auctions={auctions} setAuctions={setAuctions} onClose={()=>setModal(null)} onLogout={()=>{sb.auth.signOut();setSession(null);setModal(null);setDb(d=>({...d,users:{},purchases:[]}));}} />}
     </div>
@@ -376,7 +389,7 @@ function DetailSheet({ a, onBid, onClose }){
         <div className="sheet-handle"></div>
         <div className="det-img">{a.item.img?<img src={a.item.img} alt=""/>:<span className="emoji">{a.item.emoji}</span>}</div>
         <div className="det-body">
-          <div className="det-name">{a.item.name}</div>
+          <div className="det-name">{a.item.label||a.item.name}</div>
           <div className="det-price">{a.price.toFixed(2)} USD</div>
           <div className="det-meta">
             {a.leader?<>Va ganando <b style={{color:a.leader.isMe?"#16a34a":color(a.leader.name)}}>{a.leader.isMe?"TÚ":a.leader.name}</b></>:"Sin pujas aún"}
@@ -541,47 +554,178 @@ function OfficeBox({ setToast }){
   );
 }
 
-function AdminPhotos({ db, setDb }){
-  const [busy,setBusy]=useState(""); const [msg,setMsg]=useState("");
-  const imgs=db.images||{};
-  const upload=async(item,file)=>{
-    if(!file) return; setBusy(item.name); setMsg("Subiendo…");
+function Fold({ title, defaultOpen=false, keepTitles=false, children }){
+  const [open,setOpen]=useState(defaultOpen);
+  return (
+    <div className="fold">
+      <button className="fold-head" onClick={()=>setOpen(!open)}>
+        <span>{title}</span>
+        <span style={{fontSize:12,transition:"transform .2s",transform:open?"rotate(90deg)":"none"}}>▶</span>
+      </button>
+      <div className={"fold-body"+(keepTitles?" keep":"")} style={{display:open?"block":"none"}}>{children}</div>
+    </div>
+  );
+}
+
+function AdminItems({ db, setDb }){
+  const meta=db.itemMeta||{}; const imgs=db.images||{};
+  const [open,setOpen]=useState(""); const [busy,setBusy]=useState(""); const [msg,setMsg]=useState("");
+  const [d,setD]=useState({label:"",emoji:"",buy:""});
+  const toggle=(it)=>{ if(open===it.name){ setOpen(""); return; } const m=meta[it.name]||{}; setD({label:m.label||"",emoji:m.emoji||it.emoji,buy:m.buy||it.buy}); setOpen(it.name); setMsg(""); };
+  const saveMeta=async(it)=>{
+    setBusy(it.name);
+    const m={label:d.label.trim()||null,emoji:d.emoji.trim()||null,buy:Number(d.buy)>0?Number(d.buy):null};
+    const {error}=await sb.rpc("admin_set_item_meta",{p_item:it.name,p_meta:m}); setBusy("");
+    if(error){ setMsg("Error: "+error.message); return; }
+    setDb(prev=>({...prev,itemMeta:{...(prev.itemMeta||{}),[it.name]:m}})); setMsg("✓ Guardado: "+it.name);
+  };
+  const resetMeta=async(it)=>{
+    setBusy(it.name); const {error}=await sb.rpc("admin_set_item_meta",{p_item:it.name,p_meta:null}); setBusy("");
+    if(error){ setMsg("Error: "+error.message); return; }
+    setDb(prev=>{ const mm={...(prev.itemMeta||{})}; delete mm[it.name]; return {...prev,itemMeta:mm}; }); setOpen(""); setMsg("✓ Restaurado a los datos originales");
+  };
+  const upload=async(it,file)=>{
+    if(!file) return; setBusy(it.name); setMsg("Subiendo foto…");
     try{
-      const blob=await resizeImage(file);
-      const ext=blob.type==="image/webp"?"webp":"png";
-      const path=item.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-"+Date.now()+"."+ext;
-      const up=await sb.storage.from("auction-images").upload(path,blob,{contentType:blob.type,upsert:true,cacheControl:"31536000"});
-      if(up.error) throw up.error;
-      const url=sb.storage.from("auction-images").getPublicUrl(path).data.publicUrl;
-      const {error}=await sb.rpc("admin_set_item_image",{p_item:item.name,p_url:url});
-      if(error) throw error;
-      setDb(prev=>({...prev,images:{...(prev.images||{}),[item.name]:url}})); setMsg("✓ Foto guardada: "+item.name);
+      const url=await uploadImg(file,it.name.toLowerCase().replace(/[^a-z0-9]+/g,"-"));
+      const {error}=await sb.rpc("admin_set_item_image",{p_item:it.name,p_url:url}); if(error) throw error;
+      setDb(prev=>({...prev,images:{...(prev.images||{}),[it.name]:url}})); setMsg("✓ Foto guardada: "+it.name);
     }catch(e){ setMsg("Error: "+(e.message||e)); }
     setBusy("");
   };
-  const remove=async(item)=>{
-    setBusy(item.name); const {error}=await sb.rpc("admin_set_item_image",{p_item:item.name,p_url:null}); setBusy("");
+  const removeImg=async(it)=>{
+    setBusy(it.name); const {error}=await sb.rpc("admin_set_item_image",{p_item:it.name,p_url:null}); setBusy("");
     if(error){ setMsg("Error: "+error.message); return; }
-    setDb(prev=>{ const im={...(prev.images||{})}; delete im[item.name]; return {...prev,images:im}; }); setMsg("✓ Foto quitada");
+    setDb(prev=>{ const im={...(prev.images||{})}; delete im[it.name]; return {...prev,images:im}; }); setMsg("✓ Foto quitada");
   };
+  const inp={padding:8,borderRadius:8,border:"1.5px solid #dcdce6",width:"100%",boxSizing:"border-box",fontSize:14};
   return (
     <div className="sect">
-      <b>📷 Fotos de las subastas</b>
-      <div style={{fontSize:11,color:"#888",margin:"4px 0 8px"}}>Sube una imagen (JPG, PNG o WEBP). Se reduce sola para que cargue rápido.</div>
-      {ITEMS.map(it=>{ const cur=imgs[it.name]||it.img; return (
-        <div key={it.name} style={{display:"flex",alignItems:"center",gap:10,marginTop:8,paddingTop:8,borderTop:"1px solid #eee"}}>
-          <div style={{width:54,height:54,borderRadius:10,background:"#f3f3f8",display:"flex",alignItems:"center",justifyContent:"center",overflow:"hidden",flexShrink:0}}>
-            {cur?<img src={cur} alt="" style={{width:"100%",height:"100%",objectFit:"contain"}} />:<span style={{fontSize:28}}>{it.emoji}</span>}
+      <b>✏️ Editar subastas</b>
+      <div style={{fontSize:11,color:"#888",margin:"4px 0 8px"}}>Cambia el nombre que ve el público, el emoji, el precio "Buy it" y la foto de cada subasta. El precio, suelo y paso se cambian en la sección de subastas.</div>
+      {ITEMS.map(it=>{ const m=meta[it.name]||{}; const cur=imgs[it.name]||it.img; const isOpen=open===it.name; return (
+        <div key={it.name} style={{marginTop:8,paddingTop:8,borderTop:"1px solid #eee"}}>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <div style={{width:50,height:50,borderRadius:10,background:"#f3f3f8",display:"flex",alignItems:"center",justifyContent:"center",overflow:"hidden",flexShrink:0}}>
+              {cur?<img src={cur} alt="" style={{width:"100%",height:"100%",objectFit:"contain"}} />:<span style={{fontSize:26}}>{m.emoji||it.emoji}</span>}
+            </div>
+            <div style={{flex:1,fontSize:13}}><b>{m.label||it.name}</b><div style={{fontSize:11,color:"#888"}}>Buy it {Number(m.buy)>0?m.buy:it.buy} USD{m.label?" · editada":""}</div></div>
+            <button className="mini" style={{background:isOpen?"#e5e5ec":"#ede9fe",color:"#7c3aed"}} onClick={()=>toggle(it)}>{isOpen?"Cerrar":"Editar"}</button>
           </div>
-          <div style={{flex:1,fontSize:13}}><b>{it.name}</b>{imgs[it.name]&&<div style={{fontSize:11,color:"#15803d"}}>foto subida</div>}</div>
-          <label className="mini" style={{background:busy===it.name?"#e5e5ec":"#7c3aed",color:"#fff",cursor:"pointer",padding:"8px 12px",borderRadius:8,fontWeight:700,fontSize:12}}>
-            {busy===it.name?"…":"Subir"}
-            <input type="file" accept="image/*" style={{display:"none"}} disabled={!!busy} onChange={e=>{ upload(it,e.target.files[0]); e.target.value=""; }} />
-          </label>
-          {imgs[it.name] && <button className="mini" disabled={!!busy} style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>remove(it)}>Quitar</button>}
+          {isOpen && (
+            <div style={{marginTop:10,padding:10,background:"#fff",borderRadius:10,border:"1px solid #eee"}}>
+              <label style={{fontSize:11,color:"#888"}}>Nombre visible<input style={inp} value={d.label} placeholder={it.name} onChange={e=>setD({...d,label:e.target.value})} /></label>
+              <div style={{display:"flex",gap:8,marginTop:8}}>
+                <label style={{flex:1,fontSize:11,color:"#888"}}>Emoji<input style={inp} value={d.emoji} onChange={e=>setD({...d,emoji:e.target.value})} /></label>
+                <label style={{flex:1,fontSize:11,color:"#888"}}>Buy it (USD)<input type="number" style={inp} value={d.buy} onChange={e=>setD({...d,buy:e.target.value})} /></label>
+              </div>
+              <div style={{display:"flex",gap:8,marginTop:10}}>
+                <label className="mini" style={{flex:1,textAlign:"center",background:"#7c3aed",color:"#fff",cursor:"pointer",padding:"10px 0",borderRadius:8,fontWeight:700,fontSize:12}}>
+                  {busy===it.name?"…":(imgs[it.name]?"📷 Cambiar foto":"📷 Subir foto")}
+                  <input type="file" accept="image/*" style={{display:"none"}} disabled={!!busy} onChange={e=>{ upload(it,e.target.files[0]); e.target.value=""; }} />
+                </label>
+                {imgs[it.name] && <button className="mini" disabled={!!busy} style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>removeImg(it)}>Quitar foto</button>}
+              </div>
+              <div style={{display:"flex",gap:8,marginTop:10}}>
+                <button className="primary" style={{flex:2,margin:0}} disabled={!!busy} onClick={()=>saveMeta(it)}>💾 Guardar cambios</button>
+                {meta[it.name] && <button className="mini" disabled={!!busy} style={{flex:1,background:"#f0f0f6",color:"#666"}} onClick={()=>resetMeta(it)}>Restaurar</button>}
+              </div>
+            </div>)}
         </div>); })}
       {msg && <div style={{marginTop:10,textAlign:"center",fontSize:13,color:msg.startsWith("✓")?"#15803d":msg.startsWith("Error")?"#dc2626":"#888"}}>{msg}</div>}
     </div>
+  );
+}
+
+function AdminPrizes({ db }){
+  const [items,setItems]=useState(()=>(netCfg(db).catalog||[]).map(c=>({...c})));
+  const [msg,setMsg]=useState(""); const [busy,setBusy]=useState(-1);
+  const upd=(i,f,v)=>{ setMsg(""); setItems(prev=>prev.map((c,j)=>j===i?{...c,[f]:v}:c)); };
+  const add=()=>setItems(prev=>[...prev,{name:"",cost:"",desc:"",img:""}]);
+  const del=(i)=>{ setMsg(""); setItems(prev=>prev.filter((_,j)=>j!==i)); };
+  const photo=async(i,file)=>{ if(!file) return; setBusy(i); try{ const url=await uploadImg(file,"premio"); upd(i,"img",url); }catch(e){ setMsg("Error: "+(e.message||e)); } setBusy(-1); };
+  const save=async()=>{
+    const clean=items.filter(c=>String(c.name).trim()&&Number(c.cost)>0).map(c=>({name:String(c.name).trim(),cost:Number(c.cost),desc:String(c.desc||"").trim(),img:c.img||""}));
+    setMsg("Guardando…");
+    const {error}=await sb.rpc("admin_set_catalog",{p_catalog:clean});
+    if(error){ setMsg("Error: "+error.message); return; }
+    await REFRESH(); setItems(clean); setMsg("✓ Guardado ("+clean.length+" premios)");
+  };
+  const inp={padding:8,borderRadius:8,border:"1.5px solid #dcdce6",width:"100%",boxSizing:"border-box",fontSize:14};
+  return (
+    <div className="sect" style={{padding:0}}>
+      {items.length===0 && <div style={{fontSize:13,color:"#888",marginBottom:10}}>Aún no hay premios. Pulsa "Agregar premio".</div>}
+      {items.map((c,i)=>(
+        <div key={i} style={{padding:10,background:"#fff",borderRadius:10,border:"1px solid #eee",marginBottom:10}}>
+          <div style={{display:"flex",gap:10}}>
+            <div style={{width:64,height:64,borderRadius:10,background:"#f3f3f8",display:"flex",alignItems:"center",justifyContent:"center",overflow:"hidden",flexShrink:0}}>
+              {c.img?<img src={c.img} alt="" style={{width:"100%",height:"100%",objectFit:"contain"}} />:<span style={{fontSize:28}}>🎁</span>}
+            </div>
+            <div style={{flex:1}}>
+              <input style={inp} placeholder="Nombre del premio" value={c.name} onChange={e=>upd(i,"name",e.target.value)} />
+              <input style={{...inp,marginTop:6}} type="number" placeholder="Costo en monedas de canje" value={c.cost} onChange={e=>upd(i,"cost",e.target.value)} />
+            </div>
+          </div>
+          <input style={{...inp,marginTop:6}} placeholder="Descripción corta (opcional)" value={c.desc||""} onChange={e=>upd(i,"desc",e.target.value)} />
+          <div style={{display:"flex",gap:8,marginTop:8}}>
+            <label className="mini" style={{flex:1,textAlign:"center",background:"#7c3aed",color:"#fff",cursor:"pointer",padding:"9px 0",borderRadius:8,fontWeight:700,fontSize:12}}>
+              {busy===i?"Subiendo…":(c.img?"📷 Cambiar foto":"📷 Subir foto")}
+              <input type="file" accept="image/*" style={{display:"none"}} disabled={busy>=0} onChange={e=>{ photo(i,e.target.files[0]); e.target.value=""; }} />
+            </label>
+            <button className="mini" style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>del(i)}>Eliminar</button>
+          </div>
+        </div>))}
+      <div style={{display:"flex",gap:8}}>
+        <button className="mini" style={{flex:1,padding:"11px 0",background:"#ede9fe",color:"#7c3aed",fontWeight:700}} onClick={add}>➕ Agregar premio</button>
+        <button className="primary" style={{flex:1,margin:0}} onClick={save}>💾 Guardar premios</button>
+      </div>
+      {msg && <div style={{marginTop:8,textAlign:"center",fontSize:13,color:msg.startsWith("✓")?"#15803d":msg.startsWith("Error")?"#dc2626":"#888"}}>{msg}</div>}
+    </div>
+  );
+}
+
+function ExchangeModal({ db, isAdmin, setToast, onClose }){
+  const [o,setO]=useState(null); const [busy,setBusy]=useState("");
+  const load=()=>sb.rpc("my_office").then(({data})=>{ if(data) setO(data); });
+  useEffect(()=>{ if(!isAdmin) load(); },[]);
+  const catalog=netCfg(db).catalog||[]; const bal=o?o.canje:0;
+  const redeem=async(c)=>{
+    if(busy) return; setBusy(c.name);
+    const {error}=await sb.rpc("redeem_prize",{p_name:c.name}); setBusy("");
+    if(error){ setToast({t:error.message,win:false}); return; }
+    await REFRESH(); load(); setToast({t:"¡Canjeado! Deja tus datos en Account → Mis premios 🎁",win:true});
+  };
+  return (
+    <div className="modal-bg" onClick={onClose}><div className="sheet" onClick={e=>e.stopPropagation()}>
+      <div className="sheet-handle"></div>
+      <div className="pad">
+        <div className="row" style={{marginBottom:14}}><div className="h2" style={{margin:0}}>🔄 Exchange</div><button className="close-x" onClick={onClose}>×</button></div>
+        {isAdmin ? (
+          <div>
+            <div style={{fontSize:13,color:"#666",marginBottom:12}}>Aquí defines los premios que los jugadores pueden canjear con sus monedas de canje: nombre, costo, descripción y foto.</div>
+            <AdminPrizes db={db} />
+          </div>
+        ) : (
+          <div>
+            <div className="sect"><div className="row"><span>Mis monedas de canje</span><b style={{fontSize:20}}>🎁 {bal}</b></div>
+              <div style={{fontSize:11,color:"#888",marginTop:4}}>Se ganan con tu red y con el bono VIP. No sirven para pujar, solo para canjear premios.</div></div>
+            {catalog.length===0 && <div style={{fontSize:13,color:"#888",textAlign:"center",padding:20}}>Pronto habrá premios para canjear.</div>}
+            {catalog.map((c,i)=>(
+              <div key={i} style={{display:"flex",gap:12,alignItems:"center",padding:10,border:"2px solid #e6e1f2",borderRadius:14,marginBottom:10,background:"#fff"}}>
+                <div style={{width:72,height:72,borderRadius:12,background:"#f3f3f8",display:"flex",alignItems:"center",justifyContent:"center",overflow:"hidden",flexShrink:0}}>
+                  {c.img?<img src={c.img} alt="" style={{width:"100%",height:"100%",objectFit:"contain"}} />:<span style={{fontSize:32}}>🎁</span>}
+                </div>
+                <div style={{flex:1}}>
+                  <div style={{fontWeight:800,fontSize:14}}>{c.name}</div>
+                  {c.desc && <div style={{fontSize:12,color:"#777",marginTop:2}}>{c.desc}</div>}
+                  <div style={{fontSize:13,color:"#7c3aed",fontWeight:800,marginTop:4}}>🎁 {c.cost} monedas de canje</div>
+                </div>
+                <button className="mini" disabled={!!busy||bal<c.cost} style={{background:bal>=c.cost?"#7c3aed":"#e5e5ec",color:bal>=c.cost?"#fff":"#999",padding:"10px 12px"}} onClick={()=>redeem(c)}>{busy===c.name?"…":"Canjear"}</button>
+              </div>))}
+          </div>
+        )}
+      </div>
+    </div></div>
   );
 }
 
@@ -591,14 +735,13 @@ function AdminNetwork({ db }){
   const [levels,setLevels]=useState(()=>base.levels.slice());
   const [req,setReq]=useState(base.require_active!==false);
   const [maxp,setMaxp]=useState(base.max_packs);
-  const [cat,setCat]=useState(()=>(base.catalog||[]).map(c=>({...c})));
-  const [nm,setNm]=useState(""); const [cs,setCs]=useState(""); const [msg,setMsg]=useState(""); const [ov,setOv]=useState(null);
+  const [msg,setMsg]=useState(""); const [ov,setOv]=useState(null);
   useEffect(()=>{ sb.rpc("admin_network_overview").then(({data})=>{ if(data) setOv(data); }); },[]);
   const setPlan=(i,f,v)=>{ setMsg(""); setPlans(plans.map((p,j)=>j===i?{...p,[f]:v}:p)); };
   const save=async()=>{
     setMsg("Guardando…");
     const value={ plans:plans.map(p=>({coins:Number(p.coins),days:Number(p.days),bonus:Number(p.bonus||0)})), levels:levels.map(Number),
-      require_active:req, max_packs:Number(maxp), catalog:cat.map(c=>({name:c.name,cost:Number(c.cost)})) };
+      require_active:req, max_packs:Number(maxp) };
     const {error}=await sb.rpc("admin_set_network_settings",{p_value:value});
     if(error){ setMsg("Error: "+error.message); return; } await REFRESH(); setMsg("✓ Guardado");
   };
@@ -623,17 +766,9 @@ function AdminNetwork({ db }){
       </label>
       <label style={{display:"block",fontSize:11,color:"#888",marginTop:10}}>Máximo de paquetes activos por usuario
         <input type="number" style={{...inp,width:100,display:"block"}} value={maxp} onChange={e=>{ setMsg(""); setMaxp(e.target.value); }} /></label>
-
-      <div style={{fontSize:12,color:"#888",margin:"12px 0 4px"}}>Premios que se canjean con monedas de canje</div>
-      {cat.map((c,i)=>(<div key={i} className="row" style={{fontSize:13,marginBottom:4}}><span>{c.name} · <b>{c.cost}</b></span><button className="mini" style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>{ setMsg(""); setCat(cat.filter((_,j)=>j!==i)); }}>Quitar</button></div>))}
-      <div style={{display:"flex",gap:6,marginTop:6}}>
-        <input className="field" style={{marginBottom:0,flex:2}} placeholder="Nombre del premio" value={nm} onChange={e=>setNm(e.target.value)} />
-        <input className="field" style={{marginBottom:0,flex:1}} placeholder="Costo" type="number" value={cs} onChange={e=>setCs(e.target.value)} />
-        <button className="mini" style={{background:"#7c3aed",color:"#fff",padding:"0 14px"}} onClick={()=>{ if(nm.trim()&&Number(cs)>0){ setMsg(""); setCat([...cat,{name:nm.trim(),cost:Number(cs)}]); setNm(""); setCs(""); } }}>+</button>
-      </div>
+      <div style={{fontSize:11,color:"#888",marginTop:10}}>Los premios de canje se administran en la pestaña <b>Exchange</b>.</div>
       <button className="primary" style={{marginTop:12}} onClick={save}>💾 Guardar configuración</button>
       {msg && <div style={{marginTop:8,textAlign:"center",fontSize:13,color:msg.startsWith("✓")?"#15803d":msg==="Guardando…"?"#888":"#dc2626"}}>{msg}</div>}
-
       {ov && ov.commissions.length>0 && <div style={{marginTop:14}}>
         <div style={{fontSize:12,color:"#888",marginBottom:4}}>Últimas comisiones</div>
         {ov.commissions.slice(0,15).map((c,i)=>(<div key={i} className="row" style={{fontSize:12,marginTop:5}}>
@@ -766,6 +901,7 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
       <div className="pad">
         <div className="row" style={{marginBottom:16}}><div className="h2" style={{margin:0}}>⚙️ Administración</div><button className="close-x" onClick={onClose}>×</button></div>
 
+<Fold title={"💳 Compras pendientes ("+pending.length+")"} defaultOpen>
         <div className="sect">
           <b>💳 Compras pendientes ({pending.length})</b>
           {pending.length===0?<div style={{fontSize:13,color:"#888",marginTop:6}}>No hay solicitudes.</div>
@@ -776,7 +912,9 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
                 <button className="mini" style={{background:"#ffe4e6",color:"#be123c"}} onClick={()=>reject(p)}>Rechazar</button>
               </div></div>))}
         </div>
+        </Fold>
 
+        <Fold title={"📲 Pago móvil y soporte"}>
         <div className="sect">
           <b>📲 Datos de Pago Móvil</b>
           <div style={{fontSize:11,color:"#888",margin:"4px 0 8px"}}>Esto lo verán los usuarios al comprar monedas.</div>
@@ -786,7 +924,9 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
           <button className="primary" onClick={savePago}>💾 Guardar datos de pago</button>
           {pgMsg && <div style={{marginTop:8,textAlign:"center",fontSize:13,color:pgMsg.startsWith("✓")?"#15803d":pgMsg==="Guardando…"?"#888":"#dc2626"}}>{pgMsg}</div>}
         </div>
+        </Fold>
 
+        <Fold title={"📞 Ganadores a contactar"}>
         {(()=>{ const rows=[]; Object.entries(db.users).forEach(([un,u])=>(u.prizes||[]).forEach(p=>rows.push({un,...p}))); rows.sort((x,y)=>y.at-x.at);
           return (
             <div className="sect">
@@ -801,13 +941,21 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
                   </div>))}
             </div>
           ); })()}
+        </Fold>
 
+        <Fold title={"👥 Referidos"}>
         <AdminReferrals />
+        </Fold>
 
-        <AdminPhotos db={db} setDb={setDb} />
+        <Fold title={"✏️ Editar subastas y fotos"}>
+        <AdminItems db={db} setDb={setDb} />
+        </Fold>
 
+        <Fold title={"🌐 Paquetes, VIP y red"}>
         <AdminNetwork db={db} />
+        </Fold>
 
+        <Fold title={"👥 Usuarios y saldo"}>
         <div className="sect">
           <b>👥 Usuarios y saldo</b>
           {users.length===0?<div style={{fontSize:13,color:"#888",marginTop:6}}>Sin usuarios registrados.</div>
@@ -817,7 +965,9 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
                 <input type="number" value={u.coins} onChange={e=>setCoins(name,Number(e.target.value))} onBlur={e=>sb.rpc("admin_set_coins",{p_user:u.id,p_coins:Math.max(0,Number(e.target.value))}).then(()=>REFRESH())} style={{width:80,padding:7,borderRadius:8,border:"1.5px solid #dcdce6",background:"#fafafc"}} />🎟️
               </div></div>))}
         </div>
+        </Fold>
 
+        <Fold title={"🤖 Bots y nombres de pujadores"} keepTitles>
         <div className="sect">
           <div className="row"><div><b>🤖 Bots automáticos</b><div style={{fontSize:12,color:"#888"}}>{cfg.botsOn?"Activos":"En pausa"}</div></div>
             <button className="mini" onClick={()=>setCfg({botsOn:!cfg.botsOn})} style={{background:cfg.botsOn?"#dcfce7":"#e5e5ec",color:cfg.botsOn?"#15803d":"#888"}}>{cfg.botsOn?"ON":"OFF"}</button>
@@ -839,20 +989,24 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
             <button className="mini" style={{background:"#7c3aed",color:"#fff",padding:"0 18px"}} onClick={()=>{if(nameDraft.trim()){setCfg({names:[...cfg.names,nameDraft.trim()]});setNameDraft("");}}}>+</button>
           </div>
         </div>
+        </Fold>
 
+        <Fold title={"🏆 Ganadores (control interno)"}>
         <div className="sect" style={{marginBottom:14}}>
           <b>🏆 Ganadores (control interno)</b>
           {log.length===0 && <div style={{fontSize:12,color:"#888",marginTop:6}}>Aún no hay subastas terminadas.</div>}
           {log.map(g=>(<div key={g.id} className="row" style={{fontSize:13,marginTop:6}}><span>{g.item}</span><span><b>{g.winner}</b>{g.is_bot?" 🤖":""} · {Number(g.final_price)} $</span></div>))}
         </div>
+        </Fold>
 
+        <Fold title={"⚙️ Subastas: precio, suelo y paso"}>
         <div className="sect" style={{marginBottom:14}}>
           <b>Subastas</b>
           <div style={{fontSize:11,color:"#888",marginTop:4}}>Precio, suelo y paso se aplican en la próxima ronda de cada subasta. Pausar actúa de inmediato.</div>
           {auctions.map(a=>(
             <div key={a.id} style={{padding:10,borderRadius:10,background:"#fff",marginTop:8,border:"1px solid #eee"}}>
               <div className="row" style={{marginBottom:8}}>
-                <div><div style={{fontSize:14,fontWeight:600}}>{a.item.emoji} {a.item.name}</div><div style={{fontSize:11,color:"#888"}}>{a.ended?"Ganó: ":"Va ganando: "}{a.leader?a.leader.name:"sin pujas"}</div></div>
+                <div><div style={{fontSize:14,fontWeight:600}}>{a.item.emoji} {a.item.label||a.item.name}</div><div style={{fontSize:11,color:"#888"}}>{a.ended?"Ganó: ":"Va ganando: "}{a.leader?a.leader.name:"sin pujas"}</div></div>
                 <button className="mini" onClick={()=>toggleAuction(a.id)} style={{background:a.disabled?"#e5e5ec":"#dcfce7",color:a.disabled?"#888":"#15803d"}}>{a.disabled?"Activar":"Desactivar"}</button>
               </div>
               <div style={{display:"flex",gap:8}}>
@@ -868,6 +1022,7 @@ function AdminModal({ db, setDb, auctions, setAuctions, onClose, onLogout }){
           <button className="primary" onClick={saveAll} style={{marginTop:14}}>💾 Guardar cambios (subastas y bots)</button>
           {saveMsg && <div style={{marginTop:8,textAlign:"center",fontSize:13,color:saveMsg.startsWith("✓")?"#15803d":saveMsg==="Guardando…"?"#888":"#dc2626"}}>{saveMsg}</div>}
         </div>
+        </Fold>
 
         <button className="primary" style={{background:"#f0f0f6",color:"#666"}} onClick={onLogout}>Cerrar sesión</button>
       </div>
